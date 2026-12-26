@@ -38,7 +38,7 @@ def run_explore_task(
     worker: WorkerConfig,
     cancellation: TaskCancellation,
 ) -> str:
-    worker = resolve_project_worker_override(project.project.id, worker)
+    worker = resolve_project_worker_override(project.project.id, worker, task_type="explore")
     driver = get_driver(worker.type, config.runtime.execution)
     task_started = time.perf_counter()
     healthcheck_timeout = config.runtime.healthcheck_timeout

@@ -845,7 +845,10 @@ class FetchModelsIn(BaseModel):
 class ProjectModelSetIn(BaseModel):
     provider_id: str
     model: str
-    thinking: str = "auto"  # auto | low | medium | high | xhigh
+    thinking: str = "auto"  # auto | off | low | medium | high | xhigh
+    decision_provider_id: str = ""  # empty = follow global decision layer
+    decision_model: str = ""
+    decision_thinking: str = "auto"
     restart_if_running: bool = True
     resume_if_stopped: bool = False
 
@@ -971,6 +974,8 @@ def list_ai_providers():
         "default_model": data.get("default_model", ""),
         "triage_provider_id": data.get("triage_provider_id") or data.get("default_provider_id", ""),
         "triage_model": data.get("triage_model") or data.get("default_model", ""),
+        "decision_enabled": bool(data.get("decision_enabled", True)),
+        "decision_thinking": str(data.get("decision_thinking") or "high"),
         "providers": out,
     }
 
@@ -1054,24 +1059,36 @@ def get_project_model(project_id: str):
         get_project_or_404(conn, project_id)
     pm = _load_project_models()
     profiles = _load_ai_profiles()
-    override = pm.get(project_id)
-    if isinstance(override, dict):
-        prov = next((p for p in profiles.get("providers", []) if p.get("id") == override.get("provider_id")), None)
-        return {
-            "project_id": project_id,
-            "is_override": True,
-            "provider_id": override.get("provider_id", ""),
-            "provider_name": prov.get("name", override.get("provider_id", "")) if prov else override.get("provider_id", ""),
-            "model": override.get("model", ""),
-            "thinking": override.get("thinking", "auto"),
-        }
+    override = pm.get(project_id) if isinstance(pm.get(project_id), dict) else {}
+    global_d_enabled = bool(profiles.get("decision_enabled", True))
+    global_d_pid = str(profiles.get("triage_provider_id") or profiles.get("default_provider_id") or "")
+    global_d_model = str(profiles.get("triage_model") or profiles.get("default_model") or "")
+    global_d_think = str(profiles.get("decision_thinking") or "high")
+
+    exec_pid = str(override.get("provider_id") or profiles.get("default_provider_id") or "")
+    exec_model = str(override.get("model") or profiles.get("default_model") or "kimi-k3.2-flash")
+    exec_think = str(override.get("thinking") or "auto")
+    exec_prov = next((p for p in profiles.get("providers", []) if p.get("id") == exec_pid), None)
+
+    d_pid = str(override.get("decision_provider_id") or "")
+    d_model = str(override.get("decision_model") or "")
+    d_think = str(override.get("decision_thinking") or "auto")
+    eff_d_model = d_model if (d_pid and d_model) else (global_d_model if global_d_enabled else exec_model)
+
     return {
         "project_id": project_id,
-        "is_override": False,
-        "provider_id": profiles.get("default_provider_id", ""),
-        "provider_name": "默认配置",
-        "model": profiles.get("default_model") or "kimi-k3.2-flash",
-        "thinking": "auto",
+        "is_override": bool(override),
+        "provider_id": exec_pid,
+        "provider_name": exec_prov.get("name", exec_pid) if exec_prov else "默认配置",
+        "model": exec_model,
+        "thinking": exec_think,
+        "decision_provider_id": d_pid,
+        "decision_model": d_model,
+        "decision_thinking": d_think,
+        "effective_decision_model": eff_d_model,
+        "decision_enabled": global_d_enabled,
+        "global_decision_model": global_d_model,
+        "global_decision_thinking": global_d_think,
     }
 
 
@@ -1264,13 +1281,20 @@ def save_triage_config(body: TriageConfigIn):
     model = body.model.strip()
     if not model:
         raise HTTPException(400, "决策器模型不能为空")
+    d_think = (body.decision_thinking or "high").strip()
+    if d_think not in ("auto", "off", "low", "medium", "high", "xhigh"):
+        d_think = "high"
     data["triage_provider_id"] = body.provider_id
     data["triage_model"] = model
+    data["decision_enabled"] = bool(body.decision_enabled)
+    data["decision_thinking"] = d_think
     _save_ai_profiles(data)
     return {
         "triage_provider_id": body.provider_id,
         "triage_provider_name": prov.get("name", body.provider_id),
         "triage_model": model,
+        "decision_enabled": bool(body.decision_enabled),
+        "decision_thinking": d_think,
     }
 
 

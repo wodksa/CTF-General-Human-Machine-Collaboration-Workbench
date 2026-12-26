@@ -477,10 +477,10 @@
           x-text="dispatcher.running ? '停' : '启'"></button>
       </div>
       <button type="button" @click="openSwitchModelModal()"
-        class="px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50/60 text-xs text-indigo-700 hover:bg-indigo-100/70 transition flex items-center gap-1.5 max-w-52"
-        title="点击可中途停下并切换其他 AI 模型继续解题">
+        class="px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50/60 text-xs text-indigo-700 hover:bg-indigo-100/70 transition flex items-center gap-1.5 max-w-80"
+        title="点击可中途停下并切换本题的执行层或决策层模型">
         <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M7 7h10l-3-3m3 13H7l3 3"/></svg>
-        <span class="truncate font-mono text-[11px]" x-text="currentProjectModel.model || '选择模型'"></span>
+        <span class="truncate font-mono text-[11px]" x-text="projectModelBadgeText()"></span>
       </button>
             <button type="button" @click="downloadExportBundle(selectedProjectId)" :disabled="isExportingBundle"
         class="px-2.5 py-1 rounded-lg border border-emerald-200 text-xs text-emerald-700 hover:bg-emerald-50 transition flex items-center gap-1.5 disabled:opacity-40"
@@ -1059,7 +1059,7 @@
 
             <div class="rounded-xl border border-indigo-100 bg-indigo-50/40 p-3 space-y-2.5">
         <div class="flex items-center justify-between gap-2">
-          <span class="text-[11px] font-semibold text-indigo-700 uppercase tracking-wider">答题 AI 模型（Pi Agent）</span>
+          <span class="text-[11px] font-semibold text-indigo-700 uppercase tracking-wider">⚡ 执行层模型（手脚：跑命令 / 写 Exp）</span>
           <div class="flex items-center gap-2 text-[11px]">
             <button type="button" @click="refreshProviderModels(newProject.provider_id)" :disabled="!newProject.provider_id || fetchingModels"
               class="text-indigo-600 hover:text-indigo-800 disabled:opacity-40" x-text="fetchingModels ? '拉取中...' : '刷新模型'"></button>
@@ -1100,6 +1100,10 @@
             <input x-model="newProject.model" placeholder="或手填模型ID"
               class="w-40 px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-mono bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
           </div>
+        </div>
+        <div class="pt-1.5 border-t border-indigo-100/80 flex items-center justify-between gap-2 text-[10px] text-indigo-700/80">
+          <span x-text="triageConfig.decision_enabled ? `🧠 决策层大脑（Reason 全局研判与纠偏）：${triageConfig.model || '默认'} (${triageConfig.decision_thinking || 'high'})` : '🧠 决策层未单独接管（Reason 跟随执行层模型）'"></span>
+          <button type="button" @click="openAiConfigModal()" class="underline shrink-0">改大脑</button>
         </div>
       </div>
 
@@ -1387,15 +1391,19 @@
     </div>
 
     <div class="flex-1 overflow-y-auto p-6 space-y-5">
-      <!-- Dedicated Triage Model Config -->
-      <div class="rounded-2xl border border-amber-200/80 bg-amber-50/50 p-4 space-y-2.5">
-        <div class="flex items-center justify-between gap-2">
+      <!-- Dedicated Decision Layer (Brain) Config -->
+      <div class="rounded-2xl border border-amber-200/90 bg-amber-50/50 p-4 space-y-3">
+        <div class="flex items-start justify-between gap-2">
           <div>
-            <h4 class="text-sm font-semibold text-amber-900">难度决策器专用模型（Triage Advisor）</h4>
-            <p class="text-[11px] text-amber-700/80 mt-0.5">建题时一键评估 Web/Pwn 难度并推荐「抢血档 / 重炮档」与思考深度（推荐用推理最强的模型，每题仅调 1 次）</p>
+            <h4 class="text-sm font-semibold text-amber-900">🧠 决策层大脑配置（赛前判难度 + 解题全程 Reason 战略决策）</h4>
+            <p class="text-[11px] text-amber-700/80 mt-0.5">负责评估题目难易、审视全局黑板、拆解探索意图、识别跑偏纠偏与审验真伪 Flag；一线动手执行仍交给「执行层」快模型。</p>
           </div>
         </div>
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <label class="flex items-center gap-2 text-xs text-amber-900 font-medium">
+          <input type="checkbox" x-model="triageConfig.decision_enabled" class="rounded border-amber-300 text-amber-600">
+          <span>启用双层分离：让决策层大脑接管所有题目的 Reason 全局决策阶段（强烈推荐）</span>
+        </label>
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
           <select x-model="triageConfig.provider_id" @change="onTriageProviderChange()"
             class="px-2.5 py-1.5 border border-amber-200 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-amber-200">
             <template x-for="prov in aiProviders" :key="'triage-' + prov.id">
@@ -1407,6 +1415,13 @@
             <template x-for="m in modelsForProvider(triageConfig.provider_id)" :key="'tm-' + m">
               <option :value="m" x-text="m"></option>
             </template>
+          </select>
+          <select x-model="triageConfig.decision_thinking"
+            class="px-2.5 py-1.5 border border-amber-200 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-amber-200" title="决策层 Reason 思考深度">
+            <option value="high">决策深度：high（推荐）</option>
+            <option value="xhigh">决策深度：xhigh（极限）</option>
+            <option value="medium">决策深度：medium</option>
+            <option value="auto">跟随全局档位</option>
           </select>
           <div class="flex gap-1.5">
             <input x-model="triageConfig.model" placeholder="或手填模型ID"
@@ -1524,55 +1539,79 @@
 
 <!-- Switch Project Model Mid-Run Modal -->
 <div x-show="showSwitchModelModal" x-cloak class="fixed inset-0 z-50 flex items-center justify-center overlay" @click.self="showSwitchModelModal = false">
-  <div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-6 border border-slate-200/60" @click.stop>
+  <div class="bg-white rounded-2xl shadow-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 border border-slate-200/60" @click.stop>
     <div class="flex items-start justify-between gap-2 mb-4">
       <div>
-        <h3 class="text-base font-semibold text-slate-700">切换本题答题模型（Pi Agent）</h3>
-        <p class="text-xs text-slate-400 mt-0.5">当前：<span class="font-mono text-indigo-600" x-text="currentProjectModel.model"></span>（已有事实图谱、附件和容器脚本全部保留）</p>
+        <h3 class="text-base font-semibold text-slate-700">切换本题双层模型（执行层 / 决策层）</h3>
+        <p class="text-xs text-slate-400 mt-0.5">已有事实图谱、附件和容器内 Exp 脚本全部保留，可随时换脑或换手脚继续打</p>
       </div>
       <button type="button" @click="openAiConfigModal()" class="text-xs text-indigo-600 hover:underline shrink-0">管理接口</button>
     </div>
 
-    <div class="space-y-3">
-      <div>
-        <label class="text-[11px] text-slate-400 block mb-1">选择 AI 接口配置</label>
+    <div class="space-y-4">
+      <!-- Execution Layer -->
+      <div class="rounded-xl border border-indigo-100 bg-indigo-50/40 p-3.5 space-y-2.5">
+        <div class="text-xs font-semibold text-indigo-800">⚡ 执行层（手脚：Bootstrap &amp; Explore 跑终端/写 Exp）</div>
         <div class="flex gap-2">
           <select x-model="switchModelForm.provider_id" @change="onSwitchProviderChange()"
-            class="flex-1 px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
+            class="flex-1 px-3 py-1.5 border border-slate-200 rounded-lg text-xs bg-white">
             <template x-for="prov in aiProviders" :key="prov.id">
               <option :value="prov.id" x-text="prov.name"></option>
             </template>
           </select>
           <button type="button" @click="refreshProviderModels(switchModelForm.provider_id)" :disabled="!switchModelForm.provider_id || fetchingModels"
-            class="px-3 py-2 rounded-xl border border-indigo-200 text-xs text-indigo-600 hover:bg-indigo-50 disabled:opacity-40 shrink-0"
+            class="px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-white text-xs text-indigo-600 hover:bg-indigo-50 disabled:opacity-40 shrink-0"
             x-text="fetchingModels ? '拉取中...' : '刷新模型'"></button>
         </div>
-      </div>
-
-      <div>
-        <label class="text-[11px] text-slate-400 block mb-1">选择新模型</label>
         <div class="flex gap-2">
-          <select x-model="switchModelForm.model"
-            class="flex-1 px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
+          <select x-model="switchModelForm.model" class="flex-1 px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-mono bg-white">
             <template x-for="m in modelsForProvider(switchModelForm.provider_id)" :key="m">
               <option :value="m" x-text="m"></option>
             </template>
           </select>
-          <input x-model="switchModelForm.model" placeholder="或手填模型ID"
-            class="w-40 px-3 py-2 border border-slate-200 rounded-xl text-xs font-mono bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
+          <input x-model="switchModelForm.model" placeholder="或手填模型ID" class="w-40 px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-mono bg-white">
         </div>
+        <select x-model="switchModelForm.thinking" class="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs bg-white">
+          <option value="auto">执行深度：跟随全局档位</option>
+          <option value="medium">执行深度：medium（抢血快跑）</option>
+          <option value="high">执行深度：high（均衡深度）</option>
+          <option value="xhigh">执行深度：xhigh（重炮极限）</option>
+          <option value="off">执行深度：off（关闭思考）</option>
+        </select>
       </div>
 
-      <div>
-        <label class="text-[11px] text-slate-400 block mb-1">思考深度</label>
-        <select x-model="switchModelForm.thinking"
-          class="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
-          <option value="auto">跟随全局档位</option>
-          <option value="medium">medium（抢血快跑）</option>
-          <option value="high">high（均衡深度）</option>
-          <option value="xhigh">xhigh（重炮极限攻坚）</option>
-          <option value="off">off（关闭思考）</option>
-        </select>
+      <!-- Decision Layer (Optional per-project override) -->
+      <div class="rounded-xl border border-amber-200/80 bg-amber-50/40 p-3.5 space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-semibold text-amber-900">🧠 决策层（大脑：Reason 全局研判与拆解方向）</span>
+          <span class="text-[10px] text-amber-700" x-text="`全局大脑：${triageConfig.model || '未设'}`"></span>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <select x-model="switchModelForm.decision_provider_id" @change="onSwitchDecisionProviderChange()"
+            class="px-2.5 py-1.5 border border-amber-200 rounded-lg text-xs bg-white">
+            <option value="">跟随全局决策层大脑（默认）</option>
+            <template x-for="prov in aiProviders" :key="'sw-d-' + prov.id">
+              <option :value="prov.id" x-text="`单独指定：${prov.name}`"></option>
+            </template>
+          </select>
+          <select x-model="switchModelForm.decision_thinking" :disabled="!switchModelForm.decision_provider_id"
+            class="px-2.5 py-1.5 border border-amber-200 rounded-lg text-xs bg-white disabled:opacity-50">
+            <option value="auto">决策深度：跟随全局</option>
+            <option value="high">决策深度：high</option>
+            <option value="xhigh">决策深度：xhigh（极限）</option>
+            <option value="medium">决策深度：medium</option>
+          </select>
+        </div>
+        <template x-if="switchModelForm.decision_provider_id">
+          <div class="flex gap-2">
+            <select x-model="switchModelForm.decision_model" class="flex-1 px-2.5 py-1.5 border border-amber-200 rounded-lg text-xs font-mono bg-white">
+              <template x-for="m in modelsForProvider(switchModelForm.decision_provider_id)" :key="'sw-dm-' + m">
+                <option :value="m" x-text="m"></option>
+              </template>
+            </select>
+            <input x-model="switchModelForm.decision_model" placeholder="或手填模型ID" class="w-40 px-2.5 py-1.5 border border-amber-200 rounded-lg text-xs font-mono bg-white">
+          </div>
+        </template>
       </div>
 
       <label class="flex items-start gap-2 pt-1 text-xs text-slate-600">
@@ -1692,9 +1731,9 @@ function cairnApp() {
     customModelInput: '',
     providerForm: { id: '', name: '', base_url: '', api_key: '', provider_api: 'openai-completions', models: [], set_default: false },
     currentProjectModel: { project_id: '', is_override: false, provider_id: '', provider_name: '', model: '', thinking: 'auto' },
-    switchModelForm: { provider_id: '', model: '', thinking: 'auto', restart_if_running: true, resume_if_stopped: true },
+    switchModelForm: { provider_id: '', model: '', thinking: 'auto', decision_provider_id: '', decision_model: '', decision_thinking: 'auto', restart_if_running: true, resume_if_stopped: true },
     switchingModel: false,
-    triageConfig: { provider_id: '', model: '' },
+    triageConfig: { provider_id: '', model: '', decision_enabled: true, decision_thinking: 'high' },
     runningTriage: false,
     triageResult: null,
 
@@ -4228,6 +4267,8 @@ function cairnApp() {
         this.defaultModelName = res?.default_model || '';
         this.triageConfig.provider_id = res?.triage_provider_id || this.defaultProviderId;
         this.triageConfig.model = res?.triage_model || this.defaultModelName || (this.modelsForProvider(this.triageConfig.provider_id)[0] || '');
+        this.triageConfig.decision_enabled = res?.decision_enabled !== undefined ? Boolean(res.decision_enabled) : true;
+        this.triageConfig.decision_thinking = res?.decision_thinking || 'high';
         if (!this.newProject.provider_id && this.defaultProviderId) {
           this.newProject.provider_id = this.defaultProviderId;
         }
@@ -4395,10 +4436,31 @@ function cairnApp() {
         provider_id: pid,
         model: this.currentProjectModel.model || list[0] || '',
         thinking: this.currentProjectModel.thinking || 'auto',
+        decision_provider_id: this.currentProjectModel.decision_provider_id || '',
+        decision_model: this.currentProjectModel.decision_model || '',
+        decision_thinking: this.currentProjectModel.decision_thinking || 'auto',
         restart_if_running: true,
         resume_if_stopped: true,
       };
       this.showSwitchModelModal = true;
+    },
+
+    projectModelBadgeText() {
+      const execM = this.currentProjectModel?.model || '选择模型';
+      const decM = this.currentProjectModel?.effective_decision_model || '';
+      if (decM && decM !== execM) {
+        return `🧠 ${decM} · ⚡ ${execM}`;
+      }
+      return `⚡ ${execM}`;
+    },
+
+    onSwitchDecisionProviderChange() {
+      if (!this.switchModelForm.decision_provider_id) {
+        this.switchModelForm.decision_model = '';
+        return;
+      }
+      const list = this.modelsForProvider(this.switchModelForm.decision_provider_id);
+      this.switchModelForm.decision_model = list[0] || '';
     },
 
     onSwitchProviderChange() {
@@ -4432,7 +4494,7 @@ function cairnApp() {
       try {
         const res = await this.api('PUT', '/ciscn/ai/triage-config', this.triageConfig);
         await this.loadAiProviders();
-        this.showToast(`决策器模型已设为：${res.triage_model}`);
+        this.showToast(res.decision_enabled ? `决策层大脑已生效：${res.triage_model} (${res.decision_thinking})` : `已保存仅判难度模型：${res.triage_model}`);
       } catch (e) {
         this.showToast(e.message, 'error');
       }

@@ -250,8 +250,17 @@ def best_effort_release(client: CairnClient, project_id: str, intent_id: str, wo
         )
 
 
-def resolve_project_worker_override(project_id: str, worker: WorkerConfig) -> WorkerConfig:
-    """Apply per-project AI provider/model/thinking override for Pi workers if configured."""
+def resolve_project_worker_override(
+    project_id: str,
+    worker: WorkerConfig,
+    *,
+    task_type: str = "explore",
+) -> WorkerConfig:
+    """Two-layer dynamic model routing for Pi workers:
+    - Decision Layer (task_type == "reason"): uses per-project decision override if set,
+      else global decision/triage model when decision_enabled is true, else project execution model.
+    - Execution Layer (task_type in ("bootstrap", "explore")): uses per-project execution override if set.
+    """
     if worker.type != "pi":
         return worker
     ciscn_root = os.environ.get("CAIRN_CISCN_ROOT", "").strip()
@@ -260,19 +269,47 @@ def resolve_project_worker_override(project_id: str, worker: WorkerConfig) -> Wo
     cfg_dir = Path(ciscn_root) / "configs"
     pm_file = cfg_dir / "project_models.json"
     profiles_file = cfg_dir / "ai_profiles.json"
-    if not pm_file.is_file() or not profiles_file.is_file():
+    if not profiles_file.is_file():
         return worker
     try:
-        overrides = json.loads(pm_file.read_text(encoding="utf-8"))
-        override = overrides.get(project_id)
-        if not isinstance(override, dict):
-            return worker
-        model = str(override.get("model") or "").strip()
-        provider_id = str(override.get("provider_id") or "").strip()
-        if not model or not provider_id:
-            return worker
         profiles_data = json.loads(profiles_file.read_text(encoding="utf-8"))
         providers = profiles_data.get("providers") or []
+        overrides = json.loads(pm_file.read_text(encoding="utf-8")) if pm_file.is_file() else {}
+        override = overrides.get(project_id) if isinstance(overrides, dict) else None
+        if not isinstance(override, dict):
+            override = {}
+
+        provider_id = ""
+        model = ""
+        thinking = ""
+        layer = "execution"
+
+        if task_type == "reason":
+            # 1) Per-project decision layer override
+            d_pid = str(override.get("decision_provider_id") or "").strip()
+            d_model = str(override.get("decision_model") or "").strip()
+            d_think = str(override.get("decision_thinking") or "").strip()
+            if d_pid and d_model:
+                provider_id, model, thinking, layer = d_pid, d_model, d_think, "decision(project)"
+            # 2) Global decision layer brain (if enabled, defaults to True)
+            elif profiles_data.get("decision_enabled", True):
+                g_pid = str(profiles_data.get("triage_provider_id") or profiles_data.get("default_provider_id") or "").strip()
+                g_model = str(profiles_data.get("triage_model") or "").strip()
+                g_think = str(profiles_data.get("decision_thinking") or "high").strip()
+                if g_pid and g_model:
+                    provider_id, model, thinking, layer = g_pid, g_model, g_think, "decision(global)"
+
+        # Fallback to per-project execution layer override
+        if not provider_id or not model:
+            e_pid = str(override.get("provider_id") or "").strip()
+            e_model = str(override.get("model") or "").strip()
+            e_think = str(override.get("thinking") or "").strip()
+            if e_pid and e_model:
+                provider_id, model, thinking = e_pid, e_model, e_think
+
+        if not provider_id or not model:
+            return worker
+
         provider = next((p for p in providers if isinstance(p, dict) and p.get("id") == provider_id), None)
         if not provider:
             return worker
@@ -281,17 +318,19 @@ def resolve_project_worker_override(project_id: str, worker: WorkerConfig) -> Wo
         provider_api = str(provider.get("provider_api") or "openai-completions").strip()
         if not base_url or not api_key:
             return worker
+
         new_env = dict(worker.env)
         new_env["PI_BASE_URL"] = base_url
         new_env["PI_API_KEY"] = api_key
         new_env["PI_MODEL"] = model
         new_env["PI_PROVIDER_API"] = provider_api
-        thinking = str(override.get("thinking") or "").strip()
         if thinking and thinking != "auto":
             new_env["PI_THINKING"] = thinking
         LOG.info(
-            "applied project model override project=%s worker=%s provider=%s model=%s thinking=%s",
+            "two-layer route project=%s task=%s layer=%s worker=%s provider=%s model=%s thinking=%s",
             project_id,
+            task_type,
+            layer,
             worker.name,
             provider_id,
             model,
@@ -299,5 +338,5 @@ def resolve_project_worker_override(project_id: str, worker: WorkerConfig) -> Wo
         )
         return worker.model_copy(update={"env": new_env})
     except Exception as exc:
-        LOG.warning("failed to resolve project model override project=%s error=%s", project_id, exc)
+        LOG.warning("failed to resolve two-layer override project=%s task=%s error=%s", project_id, task_type, exc)
         return worker
