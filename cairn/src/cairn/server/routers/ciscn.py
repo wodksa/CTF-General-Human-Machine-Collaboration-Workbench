@@ -1151,6 +1151,8 @@ def set_project_model(project_id: str, body: ProjectModelSetIn):
 class TriageConfigIn(BaseModel):
     provider_id: str
     model: str
+    decision_enabled: bool = True
+    decision_thinking: str = "high"
 
 
 class TriageRequestIn(BaseModel):
