@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import re
+from datetime import datetime, timezone
 import logging
 import os
 from pathlib import Path
@@ -207,6 +209,7 @@ def write_conclude_result_with_fact_id(
                 phase_ms,
                 total_ms,
             )
+        maybe_trigger_human_intervention(client, project_id, description, worker_name=worker_name)
         return ConcludeWriteResult(status="success", fact_id=fact_id)
     if response.status_code == 403:
         LOG.info(
@@ -340,3 +343,101 @@ def resolve_project_worker_override(
     except Exception as exc:
         LOG.warning("failed to resolve two-layer override project=%s task=%s error=%s", project_id, task_type, exc)
         return worker
+
+
+_NEED_HUMAN_EXPLICIT_RE = re.compile(r"\[NEED_HUMAN\]", re.I)
+_NEED_HUMAN_HINT_RE = re.compile(
+    r"(?:需要人工|请人工|请重启靶机|请重启容器|请提供新的?.{0,12}(?:IP|端口|链接|地址|URL|容器|环境)|靶机.{0,12}(?:已销毁|已过期|已关闭|无法连接)|容器.{0,12}(?:已销毁|已过期|到期))",
+    re.I,
+)
+
+
+def detect_need_human_message(text: str) -> tuple[str, str] | None:
+    """Return (reason, needed_info) if text requests human intervention, else None."""
+    if not text:
+        return None
+    stripped = text.strip()
+    is_explicit = bool(_NEED_HUMAN_EXPLICIT_RE.search(stripped))
+    if not is_explicit:
+        # Conservative fallback: only trigger when explicit container-expired / human-action wording appears
+        if not _NEED_HUMAN_HINT_RE.search(stripped):
+            return None
+        if not any(k in stripped for k in ("请提供", "需要人工", "请人工", "请重启", "新的IP", "新的 IP", "新地址", "新链接", "新容器", "新端口")):
+            return None
+
+    body = _NEED_HUMAN_EXPLICIT_RE.sub("", stripped).strip()
+    reason = body
+    needed = "请根据上述说明补充所需信息（如新靶机 IP:Port、附件或验证码），然后点击恢复解题。"
+    if "需要人工提供" in body:
+        parts = re.split(r"\|?\s*需要人工提供[：:]\s*", body, maxsplit=1)
+        reason = re.sub(r"^阻塞原因[：:]\s*", "", parts[0].strip())
+        if len(parts) > 1 and parts[1].strip():
+            needed = parts[1].strip()
+    elif "需要人工" in body and "：" in body:
+        parts = re.split(r"\|?\s*需要人工[：:]\s*", body, maxsplit=1)
+        reason = parts[0].strip() or body
+        if len(parts) > 1 and parts[1].strip():
+            needed = parts[1].strip()
+    return reason[:1000], needed[:800]
+
+
+def maybe_trigger_human_intervention(
+    client: CairnClient,
+    project_id: str,
+    description: str,
+    *,
+    worker_name: str = "",
+) -> bool:
+    """If AI reported [NEED_HUMAN] or dead target needing user action, record request & pause project immediately."""
+    ciscn_root = os.environ.get("CAIRN_CISCN_ROOT", "").strip()
+    if not ciscn_root:
+        return False
+    parsed = detect_need_human_message(description)
+    if parsed is None:
+        return False
+    reason, needed = parsed
+    cfg_dir = Path(ciscn_root) / "configs"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    req_file = cfg_dir / "human_requests.json"
+    try:
+        data = json.loads(req_file.read_text(encoding="utf-8")) if req_file.is_file() else {}
+        if not isinstance(data, dict):
+            data = {}
+    except Exception:
+        data = {}
+
+    title = project_id
+    try:
+        proj_detail = client.get_project(project_id)
+        title = proj_detail.project.title or project_id
+    except Exception:
+        pass
+
+    data[project_id] = {
+        "project_id": project_id,
+        "title": title,
+        "status": "pending",
+        "worker": worker_name,
+        "reason": reason,
+        "needed_info": needed,
+        "raw_message": description[:2000],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    req_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # Immediately stop the project via Cairn API to prevent any further token burn!
+    try:
+        resp = client._session.put(
+            f"{client.base_url}/projects/{project_id}/status",
+            json={"status": "stopped"},
+            timeout=10,
+        )
+        LOG.warning(
+            "AI requested human intervention -> auto-paused project=%s status_http=%s reason=%s",
+            project_id,
+            resp.status_code,
+            reason[:160],
+        )
+    except Exception as exc:
+        LOG.warning("failed to auto-pause project=%s on NEED_HUMAN: %s", project_id, exc)
+    return True

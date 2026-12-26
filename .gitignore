@@ -6,6 +6,7 @@ configs/dispatch.heavy.yaml
 configs/active_dispatch.yaml
 configs/ai_profiles.json
 configs/project_models.json
+configs/human_requests.json
 
 # Runtime state, logs, uploads, submissions
 data/

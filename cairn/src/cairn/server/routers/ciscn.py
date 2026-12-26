@@ -1368,3 +1368,127 @@ def run_ai_triage(body: TriageRequestIn):
         "reason": str(verdict.get("reason") or "").strip(),
         "first_step_hint": str(verdict.get("first_step_hint") or "").strip(),
     }
+
+
+# ═══════════ HUMAN-IN-THE-LOOP INTERVENTION QUEUE ═══════════
+
+HUMAN_REQUESTS_FILE = CONFIGS_DIR / "human_requests.json"
+
+
+class HumanReplyIn(BaseModel):
+    reply: str = ""
+    new_origin: str | None = None
+    resume: bool = True
+    actor: str = "Human"
+
+
+def _load_human_requests() -> dict[str, Any]:
+    if not HUMAN_REQUESTS_FILE.is_file():
+        return {}
+    try:
+        data = json.loads(HUMAN_REQUESTS_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_human_requests(data: dict[str, Any]) -> None:
+    CONFIGS_DIR.mkdir(parents=True, exist_ok=True)
+    HUMAN_REQUESTS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+@router.get("/human-requests")
+def list_human_requests():
+    data = _load_human_requests()
+    pending: list[dict[str, Any]] = []
+    dirty = False
+    with get_conn() as conn:
+        for pid, item in list(data.items()):
+            if not isinstance(item, dict) or item.get("status") != "pending":
+                continue
+            row = conn.execute("SELECT id, title, status FROM projects WHERE id = ?", (pid,)).fetchone()
+            if row is None or row["status"] == "completed":
+                data.pop(pid, None)
+                dirty = True
+                continue
+            origin_row = conn.execute(
+                "SELECT description FROM facts WHERE project_id = ? AND id = 'origin'",
+                (pid,),
+            ).fetchone()
+            enriched = dict(item)
+            enriched["title"] = row["title"]
+            enriched["project_status"] = row["status"]
+            enriched["current_origin"] = origin_row["description"] if origin_row else ""
+            pending.append(enriched)
+    if dirty:
+        _save_human_requests(data)
+    pending.sort(key=lambda x: x.get("created_at") or "", reverse=True)
+    return {"pending": pending, "count": len(pending)}
+
+
+@router.post("/projects/{project_id}/human-reply")
+def reply_human_intervention(project_id: str, body: HumanReplyIn):
+    with get_conn() as conn:
+        proj = get_project_or_404(conn, project_id)
+        if proj["status"] == "completed":
+            raise HTTPException(409, "该项目已完成")
+
+        reply_text = (body.reply or "").strip()
+        new_origin = body.new_origin.strip() if body.new_origin is not None else None
+        origin_updated = False
+
+        if new_origin:
+            cur = conn.execute(
+                "SELECT description FROM facts WHERE project_id = ? AND id = 'origin'",
+                (project_id,),
+            ).fetchone()
+            if cur is None or cur["description"].strip() != new_origin:
+                conn.execute(
+                    "UPDATE facts SET description = ? WHERE project_id = ? AND id = 'origin'",
+                    (new_origin, project_id),
+                )
+                origin_updated = True
+
+        if not reply_text and not origin_updated:
+            raise HTTPException(400, "请填写回复信息或更新起点（新靶机地址）")
+
+        hint_parts = []
+        if origin_updated and new_origin:
+            hint_parts.append(f"【最新环境/起点已更新】{new_origin}")
+        if reply_text:
+            hint_parts.append(f"【人工回复】{reply_text}")
+        hint_content = "\n".join(hint_parts)
+
+        hid = next_hint_id(conn, project_id)
+        now = utcnow()
+        conn.execute(
+            "INSERT INTO hints (id, project_id, content, creator, created_at) VALUES (?, ?, ?, ?, ?)",
+            (hid, project_id, hint_content, body.actor or "Human", now),
+        )
+
+        if body.resume and proj["status"] == "stopped":
+            conn.execute("UPDATE projects SET status = 'active' WHERE id = ?", (project_id,))
+
+    data = _load_human_requests()
+    if project_id in data and isinstance(data[project_id], dict):
+        data[project_id]["status"] = "resolved"
+        data[project_id]["resolved_at"] = utcnow()
+        data[project_id]["human_reply"] = reply_text
+        _save_human_requests(data)
+
+    return {
+        "project_id": project_id,
+        "resolved": True,
+        "origin_updated": origin_updated,
+        "resumed": bool(body.resume),
+    }
+
+
+@router.post("/projects/{project_id}/human-dismiss")
+def dismiss_human_intervention(project_id: str):
+    data = _load_human_requests()
+    if project_id in data and isinstance(data[project_id], dict):
+        data[project_id]["status"] = "dismissed"
+        data[project_id]["resolved_at"] = utcnow()
+        _save_human_requests(data)
+    return {"project_id": project_id, "dismissed": True}

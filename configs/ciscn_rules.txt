@@ -33,3 +33,10 @@
      1. 若容器内已拿到题目二进制（`/home/kali/workspace/attachments/` 或下载到工作区），首个命令一次性跑完 `file`、`checksec`、`readelf -l`、`seccomp-tools dump` 与关键符号分析（`objdump`/`r2`），快速定位保护机制与漏洞点。
      2. 本地已装 `pwntools`、`gdb`（带 `gef`）、`ROPgadget`、`ropper`、`one_gadget`、`patchelf`、`LibcSearcher`、`gcc`/`nasm`/`capstone`/`keystone`/`unicorn`。
      3. 优先编写统一的 `solve.py`（先本地进程/容器验证通过，再直接切换 `remote(host, port)` 连接题目靶机获取真实 Flag），全程避免交互式卡顿。
+
+6. **遇到外部阻塞立即求助并暂停（严禁死循环空耗 Token）**：
+   - 当出现以下**必须人工介入**的情况，且连续验证 2 次确认无法自行恢复时，**严禁继续反复重试**：
+     - 远程靶机容器已到期销毁/端口关闭/持续 `Connection refused` 或超时，需要人工重启靶机并提供新的 `IP:Port` 或 URL；
+     - 缺少必要的题目附件/源码/libc，或需要人工提供图形验证码、动态登录 Cookie/Token、账号密码等外部信息。
+   - 此时请立即结束当前步骤，并在返回 JSON 的 `description` 字段中以 **`[NEED_HUMAN]`** 开头，严格按以下格式写明情况（系统检测到 `[NEED_HUMAN]` 后会自动暂停本题并向人工弹窗）：
+     `[NEED_HUMAN] 阻塞原因：<简述报错/现象> | 需要人工提供：<明确列出需要的新靶机 IP:Port、附件或信息>`

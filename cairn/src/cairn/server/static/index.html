@@ -281,6 +281,11 @@
       </button>
     </div>
     <div class="flex items-center gap-1.5">
+      <button type="button" x-show="humanRequests.length > 0" @click="openHumanModal(humanRequests[0])"
+        class="h-7 px-2.5 rounded-lg border border-rose-300 bg-rose-50 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition inline-flex items-center gap-1.5 animate-pulse shadow-sm">
+        <span>🙋 AI求助</span>
+        <span class="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px]" x-text="humanRequests.length"></span>
+      </button>
       <button type="button" @click="openAiConfigModal()" class="h-7 px-2.5 rounded-lg border border-indigo-200 text-xs text-indigo-600 hover:bg-indigo-50 transition inline-flex items-center gap-1.5" title="配置 AI Base URL / API Key 并一键获取模型列表">
         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3"/></svg>
         AI 模型配置
@@ -476,6 +481,11 @@
           :class="dispatcher.running ? 'text-amber-600' : 'text-emerald-600'"
           x-text="dispatcher.running ? '停' : '启'"></button>
       </div>
+      <button type="button" x-show="humanRequests.length > 0" @click="openHumanModal(humanRequests[0])"
+        class="px-2.5 py-1 rounded-lg border border-rose-300 bg-rose-50 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition flex items-center gap-1.5 animate-pulse shadow-sm">
+        <span>🙋 AI求助</span>
+        <span class="px-1.5 rounded-full bg-rose-500 text-white text-[10px]" x-text="humanRequests.length"></span>
+      </button>
       <button type="button" @click="openSwitchModelModal()"
         class="px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50/60 text-xs text-indigo-700 hover:bg-indigo-100/70 transition flex items-center gap-1.5 max-w-80"
         title="点击可中途停下并切换本题的执行层或决策层模型">
@@ -1633,6 +1643,66 @@
   </div>
 </div>
 
+<!-- AI Human Intervention (NEED_HUMAN) Auto-Popup Modal -->
+<div x-show="showHumanModal && activeHumanReq" x-cloak class="fixed inset-0 z-[70] flex items-center justify-center overlay" @click.self="snoozeHumanModal()">
+  <div class="bg-white rounded-2xl shadow-2xl w-full max-w-xl mx-4 max-h-[90vh] overflow-y-auto border-2 border-amber-300" @click.stop>
+    <div class="px-6 py-4 bg-gradient-to-r from-amber-50 to-rose-50 border-b border-amber-200/80 flex items-start justify-between gap-3">
+      <div class="min-w-0">
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="text-base font-bold text-rose-700">🙋 AI 请求人工协助</span>
+          <span class="px-2 py-0.5 rounded-full bg-amber-200/80 text-amber-900 text-[10px] font-semibold">本题已自动暂停 · 零 Token 空耗</span>
+        </div>
+        <p class="text-xs text-slate-600 mt-1 font-mono" x-text="activeHumanReq ? `${activeHumanReq.project_id} · ${activeHumanReq.title}` : ''"></p>
+      </div>
+      <template x-if="humanRequests.length > 1">
+        <span class="px-2 py-0.5 rounded-lg bg-rose-100 text-rose-700 text-[11px] font-semibold shrink-0" x-text="`共 ${humanRequests.length} 条待处理`"></span>
+      </template>
+    </div>
+
+    <div class="p-6 space-y-4">
+      <div class="rounded-xl border border-rose-200 bg-rose-50/50 p-3.5 space-y-1">
+        <div class="text-[11px] font-semibold text-rose-700 uppercase tracking-wider">遇到的阻塞问题</div>
+        <p class="text-sm text-slate-800 leading-relaxed whitespace-pre-wrap break-words" x-text="activeHumanReq?.reason || ''"></p>
+      </div>
+
+      <div class="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5 space-y-1">
+        <div class="text-[11px] font-semibold text-amber-800 uppercase tracking-wider">需要你提供以下信息才能继续</div>
+        <p class="text-sm font-medium text-amber-950 leading-relaxed whitespace-pre-wrap break-words" x-text="activeHumanReq?.needed_info || ''"></p>
+      </div>
+
+      <div class="space-y-1.5">
+        <label class="text-xs font-medium text-slate-600 block">更新本题起点 / 靶机地址（如容器到期换了新 IP:Port，直接改这里）</label>
+        <textarea x-model="humanReplyForm.new_origin" rows="2" placeholder="可选：直接修改为新的靶机 URL 或 nc IP Port..."
+          class="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-amber-200 focus:border-amber-400"></textarea>
+      </div>
+
+      <div class="space-y-1.5">
+        <label class="text-xs font-medium text-slate-600 block">补充回复给 AI（新链接、验证码、Cookie、账号或思路说明）</label>
+        <textarea x-model="humanReplyForm.reply" rows="3" placeholder="例如：已重启靶机，新地址为 http://10.10.2.9:32145，请用新地址继续刚才的利用链"
+          class="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-200 focus:border-amber-400"></textarea>
+      </div>
+
+      <div class="space-y-1.5">
+        <label class="flex items-center justify-center gap-2 w-full px-3 py-2 border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 rounded-xl text-xs text-slate-600 cursor-pointer transition">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          <span x-text="humanReplyFiles.length ? `已选 ${humanReplyFiles.length} 个补充附件` : '如 AI 缺附件/libc，可点此顺手补传（可选）'"></span>
+          <input type="file" multiple class="hidden" @change="onHumanReplyFilesSelected($event)">
+        </label>
+      </div>
+    </div>
+
+    <div class="px-6 py-4 bg-slate-50 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+      <button type="button" @click="dismissHumanRequest()" class="px-3 py-1.5 text-xs text-slate-400 hover:text-rose-600 rounded-lg transition">忽略此求助</button>
+      <div class="flex items-center gap-2">
+        <button type="button" @click="snoozeHumanModal()" class="px-4 py-2 text-sm text-slate-500 hover:bg-slate-100 rounded-xl transition">稍后处理（保持暂停）</button>
+        <button type="button" @click="submitHumanReply()" :disabled="submittingHumanReply"
+          class="px-5 py-2 text-sm bg-emerald-600 text-white rounded-xl font-medium hover:bg-emerald-700 transition disabled:opacity-40 shadow-sm"
+          x-text="submittingHumanReply ? '提交并恢复中...' : '提交并立即恢复解题'"></button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- Toast -->
 <div x-show="toast.show" x-cloak
   x-transition:enter="transition ease-out duration-300"
@@ -1736,6 +1806,13 @@ function cairnApp() {
     triageConfig: { provider_id: '', model: '', decision_enabled: true, decision_thinking: 'high' },
     runningTriage: false,
     triageResult: null,
+    humanRequests: [],
+    showHumanModal: false,
+    activeHumanReq: null,
+    snoozedHumanKeys: {},
+    humanReplyForm: { reply: '', new_origin: '' },
+    humanReplyFiles: [],
+    submittingHumanReply: false,
 
     async init() {
       this._panelResizeMove = (e) => this.onPanelResize(e);
@@ -1747,6 +1824,7 @@ function cairnApp() {
       await this.loadSettings();
       await this.loadDispatcherStatus();
       await this.loadAiProviders();
+      await this.loadHumanRequests();
       this.startPolling();
       window.addEventListener('hashchange', () => this.handleRoute());
       this.handleRoute();
@@ -2753,6 +2831,7 @@ function cairnApp() {
       this.pollTimer = setInterval(async () => {
         if (!this.polling) return;
         await this.loadDispatcherStatus();
+        await this.loadHumanRequests();
         if (this.selectedProjectId && this.view === 'graph') {
           await this.loadProject(this.selectedProjectId);
           this.updateGraph();
@@ -4547,6 +4626,117 @@ function cairnApp() {
         this.newProject.hints.push({ content: h });
       }
       this.showToast('已将首步突破建议加入提示');
+    },
+
+    playAlertBeep() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        [0, 0.18].forEach((delay, i) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.value = i === 0 ? 740 : 980;
+          gain.gain.value = 0.08;
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(ctx.currentTime + delay);
+          osc.stop(ctx.currentTime + delay + 0.12);
+        });
+      } catch {}
+    },
+
+    async loadHumanRequests() {
+      try {
+        const res = await this.api('GET', '/ciscn/human-requests');
+        const list = res?.pending || [];
+        this.humanRequests = list;
+        document.title = list.length > 0 ? `【AI求助(${list.length})】Cairn · 探索引擎` : 'Cairn · 探索引擎';
+        if (list.length > 0 && !this.showHumanModal) {
+          const fresh = list.find(item => !this.snoozedHumanKeys[`${item.project_id}:${item.created_at}`]);
+          if (fresh) {
+            this.openHumanModal(fresh);
+            this.playAlertBeep();
+          }
+        }
+      } catch {}
+    },
+
+    openHumanModal(req) {
+      if (!req) return;
+      this.activeHumanReq = req;
+      this.humanReplyForm = {
+        reply: '',
+        new_origin: req.current_origin || '',
+      };
+      this.humanReplyFiles = [];
+      this.showHumanModal = true;
+    },
+
+    snoozeHumanModal() {
+      if (this.activeHumanReq) {
+        this.snoozedHumanKeys[`${this.activeHumanReq.project_id}:${this.activeHumanReq.created_at}`] = true;
+      }
+      this.showHumanModal = false;
+    },
+
+    onHumanReplyFilesSelected(event) {
+      const files = Array.from(event.target?.files || []);
+      if (files.length) this.humanReplyFiles.push(...files);
+      if (event.target) event.target.value = '';
+    },
+
+    async dismissHumanRequest() {
+      if (!this.activeHumanReq) return;
+      const pid = this.activeHumanReq.project_id;
+      try {
+        await this.api('POST', `/ciscn/projects/${encodeURIComponent(pid)}/human-dismiss`);
+        this.showHumanModal = false;
+        this.activeHumanReq = null;
+        await this.loadHumanRequests();
+        this.showToast('已忽略该求助（项目仍保持暂停）');
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      }
+    },
+
+    async submitHumanReply() {
+      if (!this.activeHumanReq || this.submittingHumanReply) return;
+      const pid = this.activeHumanReq.project_id;
+      const reply = (this.humanReplyForm.reply || '').trim();
+      const newOrigin = (this.humanReplyForm.new_origin || '').trim();
+      const originChanged = newOrigin && newOrigin !== (this.activeHumanReq.current_origin || '').trim();
+      if (!reply && !originChanged && this.humanReplyFiles.length === 0) {
+        this.showToast('请填写回复信息、修改靶机起点或上传附件', 'error');
+        return;
+      }
+      this.submittingHumanReply = true;
+      try {
+        if (this.humanReplyFiles.length > 0) {
+          await this.uploadFilesToProject(pid, [...this.humanReplyFiles]);
+          this.humanReplyFiles = [];
+        }
+        await this.api('POST', `/ciscn/projects/${encodeURIComponent(pid)}/human-reply`, {
+          reply: reply || (originChanged ? '已更新最新靶机环境地址，请立即使用新地址继续解题。' : '已补传所需附件，请直接查看 /home/kali/workspace/attachments/ 继续解题。'),
+          new_origin: originChanged ? newOrigin : null,
+          resume: true,
+          actor: this.actorName(),
+        });
+        this.showHumanModal = false;
+        this.activeHumanReq = null;
+        await this.loadHumanRequests();
+        await this.loadProjects();
+        if (this.selectedProjectId === pid && this.view === 'graph') {
+          await this.loadProject(pid);
+          this.updateGraph();
+        }
+        this.showToast('已提交最新信息并立即恢复 AI 解题！');
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        this.submittingHumanReply = false;
+      }
     },
   };
 }
