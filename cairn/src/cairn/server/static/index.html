@@ -999,7 +999,7 @@
 
 <!-- New Project -->
 <div x-show="showNewProject" x-cloak class="fixed inset-0 z-50 flex items-center justify-center overlay" @click.self="showNewProject = false">
-  <div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-6 border border-slate-200/60" @click.stop>
+  <div class="bg-white rounded-2xl shadow-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 border border-slate-200/60" @click.stop>
     <h3 class="text-base font-semibold text-slate-700 mb-4">新建项目</h3>
     <div class="space-y-3">
       <input x-model="newProject.title" placeholder="项目名称" class="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-100 focus:border-brand-400 transition placeholder:text-slate-300">
@@ -1010,7 +1010,54 @@
         <span>启用引导直解尝试（Bootstrap）</span>
       </label>
 
-      <div class="rounded-xl border border-indigo-100 bg-indigo-50/40 p-3 space-y-2.5">
+      <!-- AI Difficulty Triage Assistant -->
+      <div class="rounded-xl border border-amber-200/80 bg-amber-50/40 p-3 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <span class="text-[11px] font-semibold text-amber-800">不会判断难易？让 AI 决策器秒判并自动填好配置</span>
+            <p class="text-[10px] text-amber-700/70 truncate" x-text="triageConfig.model ? `当前决策模型：${triageConfig.model}` : '可在「AI 模型配置」指定决策模型'"></p>
+          </div>
+          <button type="button" @click="runNewProjectTriage()" :disabled="runningTriage || (!newProject.title && !newProject.origin && !newProject.goal)"
+            class="px-3 py-1.5 rounded-lg bg-amber-500 text-white text-xs font-medium hover:bg-amber-600 transition disabled:opacity-40 shrink-0 shadow-sm"
+            x-text="runningTriage ? '评估中...' : 'AI 判难度 & 推荐'"></button>
+        </div>
+
+        <template x-if="triageResult">
+          <div class="rounded-xl border border-amber-200 bg-white p-3 space-y-2 text-xs shadow-sm">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="px-2 py-0.5 rounded-md font-semibold text-[11px]"
+                :class="{
+                  'bg-emerald-100 text-emerald-700': triageResult.difficulty === 'easy',
+                  'bg-sky-100 text-sky-700': triageResult.difficulty === 'medium',
+                  'bg-orange-100 text-orange-700': triageResult.difficulty === 'hard',
+                  'bg-rose-100 text-rose-700': triageResult.difficulty === 'hell'
+                }"
+                x-text="`${triageResult.difficulty_label} · ${triageResult.difficulty_score}/10分`"></span>
+              <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-mono text-[10px]" x-text="triageResult.track"></span>
+              <span class="px-2 py-0.5 rounded-md font-medium text-[11px]"
+                :class="triageResult.recommended_tier === 'heavy' ? 'bg-violet-100 text-violet-700' : 'bg-brand-100 text-brand-700'"
+                x-text="`推荐：${triageResult.recommended_tier_label} · 思考 ${triageResult.recommended_thinking}`"></span>
+            </div>
+            <p class="text-[11px] text-slate-600 leading-relaxed" x-text="triageResult.reason"></p>
+            <template x-if="triageResult.first_step_hint">
+              <div class="rounded-lg bg-slate-50 border border-slate-200/80 px-2.5 py-1.5 text-[11px] text-slate-600">
+                <span class="font-semibold text-slate-700">首步建议：</span>
+                <span x-text="triageResult.first_step_hint"></span>
+              </div>
+            </template>
+            <div class="flex flex-wrap items-center gap-1.5 pt-1">
+              <button type="button" @click="applyTriageTierSwitch()" :disabled="dispatcherBusy || dispatcher.mode === triageResult.recommended_tier"
+                class="px-2.5 py-1 rounded-lg border text-[11px] font-medium transition disabled:opacity-40"
+                :class="triageResult.recommended_tier === 'heavy' ? 'border-violet-200 text-violet-700 hover:bg-violet-50' : 'border-brand-200 text-brand-700 hover:bg-brand-50'"
+                x-text="dispatcher.mode === triageResult.recommended_tier ? '当前已是推荐档位' : `切换全局调度到${triageResult.recommended_tier === 'heavy' ? '重炮档' : '抢血档'}`"></button>
+              <button type="button" x-show="triageResult.first_step_hint" @click="adoptTriageHint()"
+                class="px-2.5 py-1 rounded-lg border border-amber-200 text-amber-700 hover:bg-amber-50 text-[11px] font-medium transition">采纳首步建议为提示</button>
+            </div>
+          </div>
+        </template>
+      </div>
+
+            <div class="rounded-xl border border-indigo-100 bg-indigo-50/40 p-3 space-y-2.5">
         <div class="flex items-center justify-between gap-2">
           <span class="text-[11px] font-semibold text-indigo-700 uppercase tracking-wider">答题 AI 模型（Pi Agent）</span>
           <div class="flex items-center gap-2 text-[11px]">
@@ -1340,6 +1387,36 @@
     </div>
 
     <div class="flex-1 overflow-y-auto p-6 space-y-5">
+      <!-- Dedicated Triage Model Config -->
+      <div class="rounded-2xl border border-amber-200/80 bg-amber-50/50 p-4 space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h4 class="text-sm font-semibold text-amber-900">难度决策器专用模型（Triage Advisor）</h4>
+            <p class="text-[11px] text-amber-700/80 mt-0.5">建题时一键评估 Web/Pwn 难度并推荐「抢血档 / 重炮档」与思考深度（推荐用推理最强的模型，每题仅调 1 次）</p>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <select x-model="triageConfig.provider_id" @change="onTriageProviderChange()"
+            class="px-2.5 py-1.5 border border-amber-200 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-amber-200">
+            <template x-for="prov in aiProviders" :key="'triage-' + prov.id">
+              <option :value="prov.id" x-text="prov.name"></option>
+            </template>
+          </select>
+          <select x-model="triageConfig.model"
+            class="px-2.5 py-1.5 border border-amber-200 rounded-lg text-xs font-mono bg-white focus:outline-none focus:ring-2 focus:ring-amber-200">
+            <template x-for="m in modelsForProvider(triageConfig.provider_id)" :key="'tm-' + m">
+              <option :value="m" x-text="m"></option>
+            </template>
+          </select>
+          <div class="flex gap-1.5">
+            <input x-model="triageConfig.model" placeholder="或手填模型ID"
+              class="flex-1 min-w-0 px-2.5 py-1.5 border border-amber-200 rounded-lg text-xs font-mono bg-white focus:outline-none focus:ring-2 focus:ring-amber-200">
+            <button type="button" @click="saveTriageConfig()" :disabled="!triageConfig.provider_id || !triageConfig.model"
+              class="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-medium hover:bg-amber-700 transition disabled:opacity-40 shrink-0">保存</button>
+          </div>
+        </div>
+      </div>
+
       <!-- Saved Providers -->
       <div>
         <div class="flex items-center justify-between mb-2">
@@ -1617,6 +1694,9 @@ function cairnApp() {
     currentProjectModel: { project_id: '', is_override: false, provider_id: '', provider_name: '', model: '', thinking: 'auto' },
     switchModelForm: { provider_id: '', model: '', thinking: 'auto', restart_if_running: true, resume_if_stopped: true },
     switchingModel: false,
+    triageConfig: { provider_id: '', model: '' },
+    runningTriage: false,
+    triageResult: null,
 
     async init() {
       this._panelResizeMove = (e) => this.onPanelResize(e);
@@ -4146,6 +4226,8 @@ function cairnApp() {
         this.aiProviders = res?.providers || [];
         this.defaultProviderId = res?.default_provider_id || (this.aiProviders[0]?.id || '');
         this.defaultModelName = res?.default_model || '';
+        this.triageConfig.provider_id = res?.triage_provider_id || this.defaultProviderId;
+        this.triageConfig.model = res?.triage_model || this.defaultModelName || (this.modelsForProvider(this.triageConfig.provider_id)[0] || '');
         if (!this.newProject.provider_id && this.defaultProviderId) {
           this.newProject.provider_id = this.defaultProviderId;
         }
@@ -4174,6 +4256,7 @@ function cairnApp() {
           ? this.defaultModelName
           : (list[0] || this.defaultModelName || '');
       }
+      this.triageResult = null;
       this.showNewProject = true;
     },
 
@@ -4338,6 +4421,70 @@ function cairnApp() {
       } finally {
         this.switchingModel = false;
       }
+    },
+
+    onTriageProviderChange() {
+      const list = this.modelsForProvider(this.triageConfig.provider_id);
+      this.triageConfig.model = list[0] || '';
+    },
+
+    async saveTriageConfig() {
+      try {
+        const res = await this.api('PUT', '/ciscn/ai/triage-config', this.triageConfig);
+        await this.loadAiProviders();
+        this.showToast(`决策器模型已设为：${res.triage_model}`);
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      }
+    },
+
+    async runNewProjectTriage() {
+      if (this.runningTriage) return;
+      this.runningTriage = true;
+      try {
+        const hints = (this.newProject.hints || []).map(h => (h.content || '').trim()).filter(Boolean);
+        const attachmentNames = (this.newProjectFiles || []).map(f => f.name);
+        const res = await this.api('POST', '/ciscn/ai/triage', {
+          title: this.newProject.title || '',
+          origin: this.newProject.origin || '',
+          goal: this.newProject.goal || '',
+          hints,
+          attachment_names: attachmentNames,
+        });
+        this.triageResult = res;
+        if (res.recommended_thinking) {
+          this.newProject.thinking = res.recommended_thinking;
+        }
+        if (typeof res.recommended_bootstrap === 'boolean') {
+          this.newProject.bootstrap = res.recommended_bootstrap;
+        }
+        this.showToast(`评估完成：${res.difficulty_label}（${res.difficulty_score}/10），已自动填入推荐思考深度`);
+      } catch (e) {
+        this.showToast(e.message, 'error');
+      } finally {
+        this.runningTriage = false;
+      }
+    },
+
+    async applyTriageTierSwitch() {
+      if (!this.triageResult?.recommended_tier) return;
+      await this.controlDispatcher('switch', this.triageResult.recommended_tier);
+    },
+
+    adoptTriageHint() {
+      const h = (this.triageResult?.first_step_hint || '').trim();
+      if (!h) return;
+      const exists = this.newProject.hints.some(item => (item.content || '').trim() === h);
+      if (exists) {
+        this.showToast('该建议已在提示列表中');
+        return;
+      }
+      if (this.newProject.hints.length === 1 && !(this.newProject.hints[0].content || '').trim()) {
+        this.newProject.hints[0].content = h;
+      } else {
+        this.newProject.hints.push({ content: h });
+      }
+      this.showToast('已将首步突破建议加入提示');
     },
   };
 }

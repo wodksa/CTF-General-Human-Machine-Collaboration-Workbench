@@ -969,6 +969,8 @@ def list_ai_providers():
     return {
         "default_provider_id": data.get("default_provider_id", ""),
         "default_model": data.get("default_model", ""),
+        "triage_provider_id": data.get("triage_provider_id") or data.get("default_provider_id", ""),
+        "triage_model": data.get("triage_model") or data.get("default_model", ""),
         "providers": out,
     }
 
@@ -1124,4 +1126,219 @@ def set_project_model(project_id: str, body: ProjectModelSetIn):
         "model": model,
         "thinking": thinking,
         "restarted": restarted,
+    }
+
+
+# ═══════════ AI DIFFICULTY TRIAGE / DECISION ENGINE ═══════════
+
+class TriageConfigIn(BaseModel):
+    provider_id: str
+    model: str
+
+
+class TriageRequestIn(BaseModel):
+    title: str = ""
+    origin: str = ""
+    goal: str = ""
+    hints: list[str] = []
+    attachment_names: list[str] = []
+    provider_id: str | None = None
+    model: str | None = None
+
+
+TRIAGE_SYSTEM_PROMPT = """你是资深 CISCN/CTF 总指挥与难度评估专家，专门评估远程/容器类 Web 与 Pwn 题目的难度并给出最优算力档位分配。
+请严格只输出一个合法 JSON 对象，不要输出任何额外文字或 Markdown 代码块包裹。JSON 字段必须严格如下：
+{
+  "track": "Web" | "Pwn" | "Web+Pwn" | "Other",
+  "difficulty": "easy" | "medium" | "hard" | "hell",
+  "difficulty_label": "简单（抢血速通）" | "中等" | "困难（重炮攻坚）" | "极难（压轴/需人工辅助）",
+  "difficulty_score": 1到10的整数,
+  "recommended_tier": "fast" | "heavy",
+  "recommended_thinking": "medium" | "high" | "xhigh",
+  "recommended_bootstrap": true 或 false,
+  "reason": "2~3句简明硬核的技术判断依据（指出考点、保护机制、利用链长度或坑点）",
+  "first_step_hint": "1句给做题AI的精准首步突破建议（具体可执行）"
+}
+评估准则：
+- easy (1-3分)：单步常见Web漏洞（简单SQLi/弱口令/文件包含/源码泄露/常规反序列化）或无保护/简单栈溢出Pwn -> recommended_tier="fast", recommended_thinking="medium"。
+- medium (4-6分)：需要2~3步组合（如信息泄露+绕过/前端混淆+API利用/基础ret2libc或fmtstr） -> Web优先"fast"+"high"，Pwn视保护给"heavy"+"high"。
+- hard (7-8分)：复杂多步链、严苛WAF/沙箱、Full RELRO+PIE+Canary+Seccomp ORW、现代glibc堆题、自定义协议/复杂代码审计 -> recommended_tier="heavy", recommended_thinking="xhigh"。
+- hell (9-10分)：内核Pwn、复杂堆风水+IO_FILE、强混淆二进制、多服务内网横向组合题 -> recommended_tier="heavy", recommended_thinking="xhigh"，并在reason中提示需要人工配合给关键提示。
+"""
+
+
+def _extract_json_obj(raw_text: str) -> dict[str, Any]:
+    cleaned = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.S).strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        obj = json.loads(cleaned)
+        if isinstance(obj, dict):
+            return obj
+    except json.JSONDecodeError:
+        pass
+    m = re.search(r"\{.*\}", cleaned, flags=re.S)
+    if m:
+        obj = json.loads(m.group(0))
+        if isinstance(obj, dict):
+            return obj
+    raise ValueError(f"模型未返回合法 JSON: {cleaned[:200]}")
+
+
+def _call_triage_llm(provider: dict[str, Any], model: str, user_prompt: str) -> str:
+    base_url = str(provider.get("base_url") or "").strip().rstrip("/")
+    api_key = str(provider.get("api_key") or "").strip()
+    api_type = str(provider.get("provider_api") or "openai-completions").strip()
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "User-Agent": "Cairn-CISCN-Triage/1.0",
+    }
+
+    if "anthropic" in api_type:
+        url = f"{base_url}/v1/messages" if not base_url.endswith("/v1") else f"{base_url}/messages"
+        headers["anthropic-version"] = "2023-06-01"
+        payload = {
+            "model": model,
+            "max_tokens": 900,
+            "system": TRIAGE_SYSTEM_PROMPT,
+            "messages": [{"role": "user", "content": user_prompt}],
+        }
+    elif "responses" in api_type:
+        url = f"{base_url}/responses"
+        payload = {
+            "model": model,
+            "stream": False,
+            "input": [
+                {"role": "system", "content": TRIAGE_SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+    else:
+        url = f"{base_url}/chat/completions"
+        payload = {
+            "model": model,
+            "temperature": 0.2,
+            "max_tokens": 900,
+            "messages": [
+                {"role": "system", "content": TRIAGE_SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+
+    req = _urlreq.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+    try:
+        with _urlreq.urlopen(req, timeout=35) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except _urlerr.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:300]
+        raise HTTPException(502, f"决策器模型调用失败 (HTTP {exc.code}): {detail}") from exc
+    except Exception as exc:
+        raise HTTPException(502, f"决策器模型请求异常: {exc}") from exc
+
+    if "anthropic" in api_type:
+        parts = [b.get("text", "") for b in (data.get("content") or []) if isinstance(b, dict) and b.get("type") == "text"]
+        return "\n".join(parts).strip()
+    if "responses" in api_type:
+        parts = []
+        for item in data.get("output") or []:
+            if isinstance(item, dict) and item.get("type") == "message":
+                for c in item.get("content") or []:
+                    if isinstance(c, dict) and c.get("text"):
+                        parts.append(str(c["text"]))
+        return "\n".join(parts).strip()
+    choices = data.get("choices") or []
+    if choices and isinstance(choices[0], dict):
+        msg = choices[0].get("message") or {}
+        return str(msg.get("content") or "").strip()
+    raise HTTPException(502, "决策器模型返回空响应")
+
+
+@router.put("/ai/triage-config")
+def save_triage_config(body: TriageConfigIn):
+    data = _load_ai_profiles()
+    prov = next((p for p in data.get("providers", []) if p.get("id") == body.provider_id), None)
+    if not prov:
+        raise HTTPException(404, f"未找到 AI 配置: {body.provider_id}")
+    model = body.model.strip()
+    if not model:
+        raise HTTPException(400, "决策器模型不能为空")
+    data["triage_provider_id"] = body.provider_id
+    data["triage_model"] = model
+    _save_ai_profiles(data)
+    return {
+        "triage_provider_id": body.provider_id,
+        "triage_provider_name": prov.get("name", body.provider_id),
+        "triage_model": model,
+    }
+
+
+@router.post("/ai/triage")
+def run_ai_triage(body: TriageRequestIn):
+    if not (body.title.strip() or body.origin.strip() or body.goal.strip()):
+        raise HTTPException(400, "请先填写题目标题、起点或目标信息后再评估")
+
+    data = _load_ai_profiles()
+    providers = data.get("providers") or []
+    pid = (body.provider_id or data.get("triage_provider_id") or data.get("default_provider_id") or "").strip()
+    prov = next((p for p in providers if p.get("id") == pid), None) or (providers[0] if providers else None)
+    if not prov:
+        raise HTTPException(400, "请先在「AI 模型配置」中添加至少一个 AI 接口")
+
+    model = (body.model or data.get("triage_model") or data.get("default_model") or "").strip()
+    if not model:
+        models = prov.get("models") or []
+        model = models[0] if models else "kimi-k3.2-flash"
+
+    hints_txt = "\n".join(f"- {h.strip()}" for h in body.hints if h and h.strip()) or "无"
+    files_txt = ", ".join(body.attachment_names) if body.attachment_names else "无"
+    user_prompt = (
+        f"题目名称：{body.title.strip() or '未命名'}\n"
+        f"起点（Origin）：{body.origin.strip() or '未提供'}\n"
+        f"目标（Goal）：{body.goal.strip() or '获取真实 Flag'}\n"
+        f"已有提示（Hints）：\n{hints_txt}\n"
+        f"附件列表：{files_txt}\n\n"
+        "请判断该题的赛道、难度等级与评分，推荐最合适的档位（fast 抢血档 / heavy 重炮档）与思考深度，并给出一句首步突破建议。"
+    )
+
+    raw = _call_triage_llm(prov, model, user_prompt)
+    try:
+        verdict = _extract_json_obj(raw)
+    except Exception as exc:
+        raise HTTPException(502, f"决策器解析失败：{exc}") from exc
+
+    diff = str(verdict.get("difficulty") or "medium").lower()
+    if diff not in ("easy", "medium", "hard", "hell"):
+        diff = "medium"
+    diff_labels = {
+        "easy": "简单（抢血速通）",
+        "medium": "中等",
+        "hard": "困难（重炮攻坚）",
+        "hell": "极难（压轴/需人工辅助）",
+    }
+    tier = str(verdict.get("recommended_tier") or ("heavy" if diff in ("hard", "hell") else "fast")).lower()
+    if tier not in ("fast", "heavy"):
+        tier = "heavy" if diff in ("hard", "hell") else "fast"
+    thinking = str(verdict.get("recommended_thinking") or ("xhigh" if tier == "heavy" else "medium")).lower()
+    if thinking not in ("off", "low", "medium", "high", "xhigh"):
+        thinking = "xhigh" if tier == "heavy" else "medium"
+    try:
+        score = max(1, min(10, int(verdict.get("difficulty_score", 5))))
+    except Exception:
+        score = 5
+
+    return {
+        "triage_model": model,
+        "triage_provider_name": prov.get("name", pid),
+        "track": str(verdict.get("track") or "Web"),
+        "difficulty": diff,
+        "difficulty_label": str(verdict.get("difficulty_label") or diff_labels[diff]),
+        "difficulty_score": score,
+        "recommended_tier": tier,
+        "recommended_tier_label": "重炮攻坚档 (heavy)" if tier == "heavy" else "抢血档 (fast)",
+        "recommended_thinking": thinking,
+        "recommended_bootstrap": bool(verdict.get("recommended_bootstrap", True)),
+        "reason": str(verdict.get("reason") or "").strip(),
+        "first_step_hint": str(verdict.get("first_step_hint") or "").strip(),
     }
