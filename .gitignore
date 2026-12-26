@@ -1,0 +1,29 @@
+# Secrets & runtime configs (NEVER commit real API keys!)
+.env
+configs/.env
+configs/dispatch.fast.yaml
+configs/dispatch.heavy.yaml
+configs/active_dispatch.yaml
+configs/ai_profiles.json
+configs/project_models.json
+
+# Runtime state, logs, uploads, submissions
+data/
+logs/
+uploads/
+submissions/
+smoke_test/
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.tar.gz
+
+# Python / Node / OS
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+node_modules/
+.DS_Store
+Thumbs.db

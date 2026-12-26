@@ -1,0 +1,1127 @@
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import subprocess
+import tarfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote
+
+import docker
+from docker.errors import DockerException, NotFound
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import FileResponse, PlainTextResponse, Response
+from pydantic import BaseModel
+
+from cairn.server.db import get_conn
+from cairn.server.routers.export import _export_timeline, _load_project_data, format_export_timestamp
+from cairn.server.services import get_project_or_404, next_hint_id, utcnow
+
+router = APIRouter(prefix="/ciscn", tags=["ciscn"])
+
+BASE_DIR = Path(os.environ.get("CAIRN_CISCN_ROOT", "/opt/cairn-ciscn"))
+CONFIGS_DIR = BASE_DIR / "configs"
+UPLOADS_DIR = BASE_DIR / "uploads"
+LOGS_DIR = BASE_DIR / "logs"
+SUBMISSIONS_DIR = BASE_DIR / "submissions"
+ACTIVE_DISPATCH_LINK = CONFIGS_DIR / "active_dispatch.yaml"
+DISPATCHER_SERVICE = "cairn-dispatcher.service"
+
+IGNORED_WORKSPACE_PREFIXES = (
+    ".agents",
+    ".claude",
+    ".git",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "__pycache__",
+)
+
+FLAG_REGEX = re.compile(r"(?:CISCN|ciscn|flag|FLAG|ctf|CTF)\{[^}\r\n]{3,160}\}")
+
+
+class DispatcherControlRequest(BaseModel):
+    action: str  # start | stop | restart | switch
+    mode: str | None = None  # fast | heavy
+
+
+def _safe_filename(raw: str) -> str:
+    decoded = unquote(raw or "").strip()
+    name = Path(decoded).name
+    if not name or name in (".", "..") or "/" in name or "\\" in name:
+        raise HTTPException(400, "Invalid filename")
+    return name
+
+
+def _safe_label(text: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9._\u4e00-\u9fff-]", "_", text or "project")
+    return cleaned[:60] or "project"
+
+
+def _project_upload_dir(project_id: str) -> Path:
+    d = UPLOADS_DIR / project_id.replace("/", "-")
+    d.mkdir(parents=True, exist_ok=True)
+    try:
+        d.chmod(0o777)
+    except OSError:
+        pass
+    return d
+
+
+def _container_name(project_id: str) -> str:
+    return f"cairn-dispatch-{project_id.replace('/', '-')}"
+
+
+def _get_docker_container(project_id: str):
+    try:
+        client = docker.from_env()
+    except DockerException:
+        return None, None
+    try:
+        return client, client.containers.get(_container_name(project_id))
+    except NotFound:
+        client.close()
+        return None, None
+    except DockerException:
+        client.close()
+        return None, None
+
+
+def _current_dispatcher_mode() -> str:
+    try:
+        target = ACTIVE_DISPATCH_LINK.resolve().name
+        if "heavy" in target:
+            return "heavy"
+        if "fast" in target:
+            return "fast"
+    except OSError:
+        pass
+    return "fast"
+
+
+def _get_dispatcher_status() -> dict[str, Any]:
+    mode = _current_dispatcher_mode()
+    active_res = subprocess.run(
+        ["systemctl", "is-active", DISPATCHER_SERVICE],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    status = (active_res.stdout or active_res.stderr or "unknown").strip()
+    running = status == "active"
+
+    pid = None
+    if running:
+        pid_res = subprocess.run(
+            ["systemctl", "show", "-p", "MainPID", "--value", DISPATCHER_SERVICE],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        raw_pid = pid_res.stdout.strip()
+        if raw_pid.isdigit() and int(raw_pid) > 0:
+            pid = int(raw_pid)
+
+    health_summary = ""
+    log_file = LOGS_DIR / "dispatcher.log"
+    if log_file.is_file():
+        lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()[-80:]
+        for line in reversed(lines):
+            if "Summary:" in line or "startup healthchecks failed" in line or "dispatched " in line or "completed " in line:
+                health_summary = line.strip()
+                break
+
+    return {
+        "running": running,
+        "status": status,
+        "mode": mode,
+        "mode_label": "重炮档 (xhigh · 4并发)" if mode == "heavy" else "抢血档 (medium · 2并发)",
+        "pid": pid,
+        "config_path": str(ACTIVE_DISPATCH_LINK.resolve()) if ACTIVE_DISPATCH_LINK.exists() else "",
+        "health_summary": health_summary,
+    }
+
+
+@router.get("/dispatcher")
+def get_dispatcher_status():
+    return _get_dispatcher_status()
+
+
+@router.post("/dispatcher/control")
+def control_dispatcher(body: DispatcherControlRequest):
+    action = body.action.strip().lower()
+    if action not in ("start", "stop", "restart", "switch"):
+        raise HTTPException(400, "action must be start, stop, restart, or switch")
+
+    if body.mode:
+        mode = body.mode.strip().lower()
+        if mode not in ("fast", "heavy"):
+            raise HTTPException(400, "mode must be fast or heavy")
+        target = CONFIGS_DIR / f"dispatch.{mode}.yaml"
+        if not target.is_file():
+            raise HTTPException(404, f"Config not found: {target}")
+        if ACTIVE_DISPATCH_LINK.is_symlink() or ACTIVE_DISPATCH_LINK.exists():
+            ACTIVE_DISPATCH_LINK.unlink()
+        ACTIVE_DISPATCH_LINK.symlink_to(target)
+
+    sys_cmd = "restart" if action == "switch" else action
+    res = subprocess.run(
+        ["systemctl", sys_cmd, DISPATCHER_SERVICE],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if res.returncode != 0:
+        raise HTTPException(500, f"systemctl {sys_cmd} failed: {(res.stderr or res.stdout).strip()}")
+
+    return _get_dispatcher_status()
+
+
+@router.get("/projects/{project_id}/attachments")
+def list_attachments(project_id: str):
+    with get_conn() as conn:
+        get_project_or_404(conn, project_id)
+    upload_dir = _project_upload_dir(project_id)
+    items = []
+    for f in sorted(upload_dir.iterdir(), key=lambda p: p.name.lower()):
+        if not f.is_file():
+            continue
+        st = f.stat()
+        items.append(
+            {
+                "name": f.name,
+                "size": st.st_size,
+                "modified_at": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+                "container_path": f"/home/kali/workspace/attachments/{f.name}",
+            }
+        )
+    return {"attachments": items}
+
+
+@router.post("/projects/{project_id}/attachments")
+async def upload_attachment(
+    project_id: str,
+    request: Request,
+    filename: str = Query(default=""),
+    notify: bool = Query(default=True),
+    actor: str = Query(default="Human"),
+):
+    with get_conn() as conn:
+        proj = get_project_or_404(conn, project_id)
+        proj_status = proj["status"]
+
+    raw_name = filename or request.headers.get("x-filename", "")
+    safe_name = _safe_filename(raw_name)
+    data = await request.body()
+    if len(data) == 0:
+        raise HTTPException(400, "Empty file")
+    if len(data) > 200 * 1024 * 1024:
+        raise HTTPException(413, "File exceeds 200MB limit")
+
+    upload_dir = _project_upload_dir(project_id)
+    dest = upload_dir / safe_name
+    dest.write_bytes(data)
+
+    # Also copy into an already-created container if it didn't have the bind mount yet
+    synced_container = False
+    client, container = _get_docker_container(project_id)
+    if container is not None:
+        try:
+            mounts = container.attrs.get("Mounts") or []
+            has_bind = any(m.get("Destination") == "/home/kali/workspace/attachments" for m in mounts)
+            if not has_bind:
+                stream = io.BytesIO()
+                with tarfile.open(fileobj=stream, mode="w") as tf:
+                    dir_info = tarfile.TarInfo("attachments")
+                    dir_info.type = tarfile.DIRTYPE
+                    dir_info.mode = 0o755
+                    tf.addfile(dir_info)
+                    file_info = tarfile.TarInfo(f"attachments/{safe_name}")
+                    file_info.size = len(data)
+                    file_info.mode = 0o644
+                    tf.addfile(file_info, io.BytesIO(data))
+                container.put_archive("/home/kali/workspace", stream.getvalue())
+            synced_container = True
+        except DockerException:
+            pass
+        finally:
+            if client is not None:
+                client.close()
+
+    # Automatically add a Hint so the AI Worker immediately knows about the uploaded attachment
+    hint_added = False
+    if notify and proj_status != "completed":
+        size_kb = max(1, round(len(data) / 1024))
+        hint_text = (
+            f"[附件已就绪] 文件 `{safe_name}` ({size_kb} KB) 已上传至容器路径 "
+            f"`/home/kali/workspace/attachments/{safe_name}`，请直接读取分析。"
+        )
+        with get_conn() as conn:
+            hid = next_hint_id(conn, project_id)
+            now = utcnow()
+            conn.execute(
+                "INSERT INTO hints (id, project_id, content, creator, created_at) VALUES (?, ?, ?, ?, ?)",
+                (hid, project_id, hint_text, actor or "Human", now),
+            )
+            hint_added = True
+
+    return {
+        "name": safe_name,
+        "size": len(data),
+        "container_path": f"/home/kali/workspace/attachments/{safe_name}",
+        "synced_container": synced_container,
+        "hint_added": hint_added,
+    }
+
+
+@router.get("/projects/{project_id}/attachments/{filename}")
+def download_attachment(project_id: str, filename: str):
+    with get_conn() as conn:
+        get_project_or_404(conn, project_id)
+    safe_name = _safe_filename(filename)
+    target = _project_upload_dir(project_id) / safe_name
+    if not target.is_file():
+        raise HTTPException(404, "Attachment not found")
+    return FileResponse(target, filename=safe_name)
+
+
+@router.delete("/projects/{project_id}/attachments/{filename}", status_code=204)
+def delete_attachment(project_id: str, filename: str):
+    with get_conn() as conn:
+        get_project_or_404(conn, project_id)
+    safe_name = _safe_filename(filename)
+    target = _project_upload_dir(project_id) / safe_name
+    if not target.is_file():
+        raise HTTPException(404, "Attachment not found")
+    target.unlink()
+
+
+def _extract_codex_traces(container) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    try:
+        bits, _ = container.get_archive("/home/kali/.codex/sessions")
+    except DockerException:
+        return events
+
+    buf = io.BytesIO()
+    for chunk in bits:
+        buf.write(chunk)
+    buf.seek(0)
+
+    jsonl_files: list[tuple[str, bytes]] = []
+    try:
+        with tarfile.open(fileobj=buf, mode="r:*") as tf:
+            for member in tf.getmembers():
+                if member.isfile() and member.name.endswith(".jsonl"):
+                    f = tf.extractfile(member)
+                    if f is not None:
+                        jsonl_files.append((member.name, f.read()))
+    except tarfile.TarError:
+        return events
+
+    jsonl_files.sort(key=lambda item: item[0])
+    # Keep the latest 6 sessions so response stays fast & crisp
+    for fname, raw_bytes in jsonl_files[-6:]:
+        session_model = ""
+        session_effort = ""
+        for line in raw_bytes.decode("utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            ts = obj.get("timestamp") or ""
+            typ = obj.get("type")
+            payload = obj.get("payload")
+            if not isinstance(payload, dict):
+                continue
+
+            if typ == "turn_context":
+                session_model = payload.get("model") or session_model
+                session_effort = payload.get("effort") or session_effort
+            elif typ == "event_msg":
+                pt = payload.get("type")
+                if pt == "agent_reasoning":
+                    txt = (payload.get("text") or "").strip()
+                    if txt:
+                        events.append(
+                            {
+                                "ts": ts,
+                                "kind": "thinking",
+                                "title": "AI 思考",
+                                "body": txt[:2000],
+                                "model": f"{session_model} ({session_effort})" if session_effort else session_model,
+                            }
+                        )
+                elif pt == "agent_message":
+                    msg = (payload.get("message") or "").strip()
+                    if msg:
+                        events.append(
+                            {
+                                "ts": ts,
+                                "kind": "message",
+                                "title": "AI 阶段输出",
+                                "body": msg[:2500],
+                                "model": session_model,
+                            }
+                        )
+            elif typ == "response_item":
+                pt = payload.get("type")
+                if pt == "function_call":
+                    name = payload.get("name") or "tool"
+                    args = payload.get("arguments") or ""
+                    cmd_display = args
+                    try:
+                        parsed = json.loads(args) if isinstance(args, str) else args
+                        if isinstance(parsed, dict) and "cmd" in parsed:
+                            cmd_display = str(parsed["cmd"])
+                        elif isinstance(parsed, dict):
+                            cmd_display = json.dumps(parsed, ensure_ascii=False, indent=2)
+                    except json.JSONDecodeError:
+                        pass
+                    events.append(
+                        {
+                            "ts": ts,
+                            "kind": "command",
+                            "title": f"执行工具：{name}",
+                            "body": cmd_display[:2500],
+                            "model": session_model,
+                        }
+                    )
+                elif pt == "function_call_output":
+                    out = (payload.get("output") or "").strip()
+                    if out:
+                        events.append(
+                            {
+                                "ts": ts,
+                                "kind": "output",
+                                "title": "执行结果",
+                                "body": out[:2500],
+                                "model": session_model,
+                            }
+                        )
+
+    return events[-120:]
+
+
+
+def _extract_pi_traces(container) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    try:
+        bits, _ = container.get_archive("/tmp/cairn-pi")
+    except DockerException:
+        return events
+
+    buf = io.BytesIO()
+    for chunk in bits:
+        buf.write(chunk)
+    buf.seek(0)
+
+    jsonl_files: list[tuple[str, bytes]] = []
+    try:
+        with tarfile.open(fileobj=buf, mode="r:*") as tf:
+            for member in tf.getmembers():
+                if member.isfile() and member.name.endswith(".jsonl") and "/sessions/" in member.name:
+                    f = tf.extractfile(member)
+                    if f is not None:
+                        jsonl_files.append((member.name, f.read()))
+    except tarfile.TarError:
+        return events
+
+    jsonl_files.sort(key=lambda item: item[0])
+    for fname, raw_bytes in jsonl_files[-6:]:
+        session_model = ""
+        session_effort = ""
+        for line in raw_bytes.decode("utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            ts = obj.get("timestamp") or ""
+            typ = obj.get("type")
+            if typ == "model_change":
+                session_model = obj.get("modelId") or session_model
+            elif typ == "thinking_level_change":
+                session_effort = obj.get("thinkingLevel") or session_effort
+            elif typ == "message":
+                msg = obj.get("message")
+                if not isinstance(msg, dict):
+                    continue
+                role = msg.get("role")
+                model_label = f"{session_model} ({session_effort})" if session_effort else session_model
+                content = msg.get("content") or []
+                if role == "assistant":
+                    if msg.get("errorMessage"):
+                        events.append(
+                            {
+                                "ts": ts,
+                                "kind": "message",
+                                "title": "Pi 请求异常/重试",
+                                "body": str(msg.get("errorMessage"))[:1000],
+                                "model": model_label,
+                            }
+                        )
+                    for item in content:
+                        if not isinstance(item, dict):
+                            continue
+                        it = item.get("type")
+                        if it == "thinking" and item.get("thinking"):
+                            events.append(
+                                {
+                                    "ts": ts,
+                                    "kind": "thinking",
+                                    "title": "Pi · AI 思考",
+                                    "body": str(item["thinking"])[:2000],
+                                    "model": model_label,
+                                }
+                            )
+                        elif it == "toolCall":
+                            tname = item.get("name") or "tool"
+                            args = item.get("arguments") or {}
+                            if isinstance(args, dict) and "command" in args:
+                                body = str(args["command"])
+                            else:
+                                body = json.dumps(args, ensure_ascii=False, indent=2) if isinstance(args, (dict, list)) else str(args)
+                            events.append(
+                                {
+                                    "ts": ts,
+                                    "kind": "command",
+                                    "title": f"Pi · 执行工具：{tname}",
+                                    "body": body[:2500],
+                                    "model": model_label,
+                                }
+                            )
+                        elif it == "text" and item.get("text"):
+                            events.append(
+                                {
+                                    "ts": ts,
+                                    "kind": "message",
+                                    "title": "Pi · 阶段输出",
+                                    "body": str(item["text"])[:2500],
+                                    "model": model_label,
+                                }
+                            )
+                elif role == "toolResult":
+                    tname = msg.get("toolName") or "tool"
+                    parts = [str(it.get("text") or "") for it in content if isinstance(it, dict) and it.get("type") == "text"]
+                    out = "\n".join(p for p in parts if p).strip()
+                    if out:
+                        events.append(
+                            {
+                                "ts": ts,
+                                "kind": "output",
+                                "title": f"Pi · 执行结果（{tname}）",
+                                "body": out[:2500],
+                                "model": model_label,
+                            }
+                        )
+
+    return events[-120:]
+
+
+@router.get("/projects/{project_id}/live-logs")
+def get_live_logs(project_id: str):
+    with get_conn() as conn:
+        get_project_or_404(conn, project_id)
+
+    dispatcher_lines: list[str] = []
+    for name in ("dispatcher.log", "dispatcher_fast.log", "dispatcher_heavy.log"):
+        lf = LOGS_DIR / name
+        if not lf.is_file():
+            continue
+        for line in lf.read_text(encoding="utf-8", errors="replace").splitlines()[-500:]:
+            if (
+                f"project={project_id}" in line
+                or "Startup healthcheck" in line
+                or "healthy=" in line
+                or "worker marked unhealthy" in line
+            ):
+                dispatcher_lines.append(line)
+    dispatcher_lines = dispatcher_lines[-80:]
+
+    container_status = "not_created"
+    trace_events: list[dict[str, Any]] = []
+    client, container = _get_docker_container(project_id)
+    if container is not None:
+        try:
+            container.reload()
+            container_status = str(container.attrs.get("State", {}).get("Status") or "unknown")
+            trace_events = sorted(_extract_pi_traces(container) + _extract_codex_traces(container), key=lambda e: e.get('ts') or '')[-120:]
+        except DockerException:
+            pass
+        finally:
+            if client is not None:
+                client.close()
+
+    return {
+        "container_name": _container_name(project_id),
+        "container_status": container_status,
+        "dispatcher_lines": dispatcher_lines,
+        "trace_events": trace_events,
+    }
+
+
+def _list_container_workspace_files(container) -> list[dict[str, Any]]:
+    files: list[dict[str, Any]] = []
+    try:
+        bits, _ = container.get_archive("/home/kali/workspace")
+    except DockerException:
+        return files
+
+    buf = io.BytesIO()
+    for chunk in bits:
+        buf.write(chunk)
+    buf.seek(0)
+
+    try:
+        with tarfile.open(fileobj=buf, mode="r:*") as tf:
+            for member in tf.getmembers():
+                if not member.isfile():
+                    continue
+                rel = member.name
+                if rel.startswith("workspace/"):
+                    rel = rel[len("workspace/"):]
+                if not rel:
+                    continue
+                first_part = rel.split("/", 1)[0]
+                if first_part in IGNORED_WORKSPACE_PREFIXES or "/__pycache__/" in rel:
+                    continue
+                files.append(
+                    {
+                        "path": rel,
+                        "size": member.size,
+                        "mtime": datetime.fromtimestamp(member.mtime, tz=timezone.utc).isoformat(),
+                    }
+                )
+    except tarfile.TarError:
+        return files
+
+    files.sort(key=lambda x: x["path"].lower())
+    return files
+
+
+def _read_container_workspace_file(container, rel_path: str, max_bytes: int = 2 * 1024 * 1024) -> bytes:
+    cleaned = rel_path.lstrip("/")
+    if not cleaned or ".." in Path(cleaned).parts:
+        raise HTTPException(400, "Invalid path")
+    full = f"/home/kali/workspace/{cleaned}"
+    try:
+        bits, _ = container.get_archive(full)
+    except DockerException as exc:
+        raise HTTPException(404, f"File not found in workspace: {cleaned}") from exc
+
+    buf = io.BytesIO()
+    total = 0
+    for chunk in bits:
+        total += len(chunk)
+        if total > max_bytes + 65536:
+            raise HTTPException(413, "File too large to preview")
+        buf.write(chunk)
+    buf.seek(0)
+
+    with tarfile.open(fileobj=buf, mode="r:*") as tf:
+        for member in tf.getmembers():
+            if member.isfile():
+                f = tf.extractfile(member)
+                if f is not None:
+                    return f.read(max_bytes)
+    raise HTTPException(404, "File not found in archive")
+
+
+@router.get("/projects/{project_id}/workspace")
+def list_workspace(project_id: str):
+    with get_conn() as conn:
+        get_project_or_404(conn, project_id)
+
+    client, container = _get_docker_container(project_id)
+    if container is None:
+        return {"container_status": "not_created", "files": []}
+    try:
+        container.reload()
+        status = str(container.attrs.get("State", {}).get("Status") or "unknown")
+        files = _list_container_workspace_files(container)
+        return {"container_status": status, "files": files}
+    finally:
+        if client is not None:
+            client.close()
+
+
+@router.get("/projects/{project_id}/workspace/file")
+def get_workspace_file(
+    project_id: str,
+    path: str = Query(..., min_length=1),
+    download: bool = Query(default=False),
+):
+    with get_conn() as conn:
+        get_project_or_404(conn, project_id)
+
+    client, container = _get_docker_container(project_id)
+    if container is None:
+        raise HTTPException(404, "Worker container not found")
+    try:
+        data = _read_container_workspace_file(container, path)
+    finally:
+        if client is not None:
+            client.close()
+
+    fname = Path(path).name
+    if download:
+        return Response(
+            content=data,
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+    try:
+        text = data.decode("utf-8")
+        return PlainTextResponse(text)
+    except UnicodeDecodeError:
+        return PlainTextResponse(f"[Binary file: {fname}, {len(data)} bytes — click Download to save]")
+
+
+@router.get("/projects/{project_id}/wp")
+def generate_writeup(project_id: str, download: bool = Query(default=False)):
+    with get_conn() as conn:
+        proj, facts, hints, intents, sources_by_intent = _load_project_data(conn, project_id)
+        timeline = _export_timeline(conn, project_id)
+
+    facts_by_id = {f["id"]: f["description"] for f in facts}
+    origin = facts_by_id.get("origin", "")
+    goal = facts_by_id.get("goal", "")
+
+    # Scan for flags across facts, intents, timeline
+    all_text = "\n".join([f["description"] for f in facts] + [i["description"] for i in intents])
+    flags = sorted(set(FLAG_REGEX.findall(all_text)))
+
+    # Collect exploit/solve scripts from container workspace
+    scripts: list[tuple[str, str]] = []
+    client, container = _get_docker_container(project_id)
+    if container is not None:
+        try:
+            for item in _list_container_workspace_files(container):
+                rel = item["path"]
+                if rel.startswith("attachments/"):
+                    continue
+                if item["size"] <= 64 * 1024 and Path(rel).suffix.lower() in (".py", ".sh", ".c", ".cpp", ".js", ".rb", ".go", ".txt", ".md"):
+                    try:
+                        raw = _read_container_workspace_file(container, rel, max_bytes=64 * 1024)
+                        scripts.append((rel, raw.decode("utf-8", errors="replace")))
+                    except HTTPException:
+                        pass
+        finally:
+            if client is not None:
+                client.close()
+
+    status_map = {"active": "进行中", "stopped": "已停止", "completed": "已完成"}
+    lines: list[str] = [
+        f"# {proj['title']} — CISCN WriteUp",
+        "",
+        "## 一、题目信息",
+        f"- **项目编号**：`{proj['id']}`",
+        f"- **当前状态**：{status_map.get(proj['status'], proj['status'])}",
+        f"- **创建时间**：{format_export_timestamp(proj['created_at']) or proj['created_at']}",
+        f"- **起点（Origin）**：{origin}",
+        f"- **目标（Goal）**：{goal}",
+        "",
+        "## 二、提取到的 Flag",
+    ]
+    if flags:
+        for fl in flags:
+            lines.append(f"- `{fl}`")
+    else:
+        lines.append("- （暂未在已归结事实中匹配到标准格式 Flag）")
+
+    lines.append("")
+    lines.append("## 三、已验证关键事实（Fact Graph）")
+    non_meta_facts = [f for f in facts if f["id"] not in ("origin", "goal")]
+    if non_meta_facts:
+        for f in non_meta_facts:
+            lines.append(f"### `{f['id']}`")
+            lines.append(f["description"])
+            lines.append("")
+    else:
+        lines.append("（暂无已归结的中间事实）")
+        lines.append("")
+
+    if hints:
+        lines.append("## 四、人工提示记录（Hints）")
+        for h in hints:
+            ts = format_export_timestamp(h["created_at"]) or ""
+            lines.append(f"- [{ts}] **{h['creator']}**：{h['content']}")
+        lines.append("")
+
+    lines.append("## 五、完整解题时间线")
+    lines.append("```text")
+    lines.append(timeline.strip())
+    lines.append("```")
+    lines.append("")
+
+    lines.append("## 六、自动化利用脚本（Workspace Exp / Solve）")
+    if scripts:
+        for rel, content in scripts:
+            ext = Path(rel).suffix.lstrip(".") or "text"
+            lines.append(f"### `{rel}`")
+            lines.append(f"```{ext}")
+            lines.append(content.rstrip())
+            lines.append("```")
+            lines.append("")
+    else:
+        lines.append("（容器工作区暂无脚本文件）")
+        lines.append("")
+
+    md = "\n".join(lines)
+    if download:
+        fname = f"{_safe_label(proj['title'])}_WP.md"
+        return Response(
+            content=md.encode("utf-8"),
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+    return PlainTextResponse(md, media_type="text/markdown; charset=utf-8")
+
+
+@router.get("/projects/{project_id}/export-bundle")
+def export_log_bundle(project_id: str):
+    with get_conn() as conn:
+        proj = get_project_or_404(conn, project_id)
+
+    label = re.sub(r"[^a-zA-Z0-9._-]", "_", proj["title"] or project_id).strip("_") or project_id
+    script = BASE_DIR / "export_logs.sh"
+    if not script.is_file():
+        raise HTTPException(500, "export_logs.sh not found")
+
+    res = subprocess.run(
+        [str(script), project_id, label],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if res.returncode != 0:
+        raise HTTPException(500, f"export_logs.sh failed: {(res.stderr or res.stdout).strip()}")
+
+    archive = SUBMISSIONS_DIR / f"{label}_logs.tar.gz"
+    if not archive.is_file():
+        raise HTTPException(500, f"Archive missing after export: {archive}")
+    return FileResponse(
+        archive,
+        media_type="application/gzip",
+        filename=archive.name,
+    )
+
+
+# ═══════════ AI PROVIDERS & PER-PROJECT MODEL SELECTION ═══════════
+
+import time as _time
+import urllib.error as _urlerr
+import urllib.request as _urlreq
+import uuid as _uuid
+
+AI_PROFILES_FILE = CONFIGS_DIR / "ai_profiles.json"
+PROJECT_MODELS_FILE = CONFIGS_DIR / "project_models.json"
+
+
+class AIProviderIn(BaseModel):
+    id: str | None = None
+    name: str
+    base_url: str
+    api_key: str
+    provider_api: str = "openai-completions"
+    models: list[str] = []
+    set_default: bool = False
+
+
+class FetchModelsIn(BaseModel):
+    base_url: str
+    api_key: str
+
+
+class ProjectModelSetIn(BaseModel):
+    provider_id: str
+    model: str
+    thinking: str = "auto"  # auto | low | medium | high | xhigh
+    restart_if_running: bool = True
+    resume_if_stopped: bool = False
+
+
+def _load_ai_profiles() -> dict[str, Any]:
+    if not AI_PROFILES_FILE.is_file():
+        return {"default_provider_id": "", "default_model": "", "providers": []}
+    try:
+        data = json.loads(AI_PROFILES_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            data.setdefault("providers", [])
+            return data
+    except Exception:
+        pass
+    return {"default_provider_id": "", "default_model": "", "providers": []}
+
+
+def _save_ai_profiles(data: dict[str, Any]) -> None:
+    CONFIGS_DIR.mkdir(parents=True, exist_ok=True)
+    AI_PROFILES_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        AI_PROFILES_FILE.chmod(0o600)
+    except OSError:
+        pass
+
+
+def _load_project_models() -> dict[str, Any]:
+    if not PROJECT_MODELS_FILE.is_file():
+        return {}
+    try:
+        data = json.loads(PROJECT_MODELS_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_project_models(data: dict[str, Any]) -> None:
+    CONFIGS_DIR.mkdir(parents=True, exist_ok=True)
+    PROJECT_MODELS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        PROJECT_MODELS_FILE.chmod(0o600)
+    except OSError:
+        pass
+
+
+def _mask_key(key: str) -> str:
+    if len(key) <= 10:
+        return "***"
+    return f"{key[:6]}...{key[-4:]}"
+
+
+def _fetch_remote_models(base_url: str, api_key: str) -> list[str]:
+    clean_base = base_url.strip().rstrip("/")
+    if not clean_base:
+        raise HTTPException(400, "Base URL 不能为空")
+    url = f"{clean_base}/models" if clean_base.endswith("/v1") or "/v1/" in clean_base else f"{clean_base}/v1/models"
+    # Try direct /models first if user already supplied versioned path, fallback to /v1/models
+    candidates = [f"{clean_base}/models"]
+    if not clean_base.endswith("/v1"):
+        candidates.append(f"{clean_base}/v1/models")
+
+    last_err = ""
+    for endpoint in candidates:
+        for attempt in range(2):
+            req = _urlreq.Request(
+                endpoint,
+                headers={
+                    "Authorization": f"Bearer {api_key.strip()}",
+                    "Accept": "application/json",
+                    "User-Agent": "Cairn-CISCN/1.0",
+                },
+                method="GET",
+            )
+            try:
+                with _urlreq.urlopen(req, timeout=20) as resp:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                    payload = json.loads(raw)
+                    ids: list[str] = []
+                    if isinstance(payload, dict) and isinstance(payload.get("data"), list):
+                        for item in payload["data"]:
+                            if isinstance(item, dict) and item.get("id"):
+                                ids.append(str(item["id"]))
+                            elif isinstance(item, str):
+                                ids.append(item)
+                    elif isinstance(payload, list):
+                        for item in payload:
+                            if isinstance(item, dict) and item.get("id"):
+                                ids.append(str(item["id"]))
+                            elif isinstance(item, str):
+                                ids.append(item)
+                    if ids:
+                        return sorted(set(ids))
+                    last_err = f"{endpoint} returned empty model list"
+            except _urlerr.HTTPError as exc:
+                body = exc.read().decode("utf-8", errors="replace")[:200]
+                last_err = f"HTTP {exc.code} from {endpoint}: {body}"
+                if exc.code in (401, 403):
+                    raise HTTPException(400, f"API Key 鉴权失败 ({exc.code}): {body}")
+                break
+            except Exception as exc:
+                last_err = f"{endpoint}: {exc}"
+                _time.sleep(0.5)
+    raise HTTPException(502, f"获取模型列表失败：{last_err}")
+
+
+@router.get("/ai/providers")
+def list_ai_providers():
+    data = _load_ai_profiles()
+    out = []
+    for p in data.get("providers", []):
+        out.append(
+            {
+                "id": p.get("id", ""),
+                "name": p.get("name", ""),
+                "base_url": p.get("base_url", ""),
+                "api_key_masked": _mask_key(str(p.get("api_key") or "")),
+                "provider_api": p.get("provider_api", "openai-completions"),
+                "models": p.get("models") or [],
+            }
+        )
+    return {
+        "default_provider_id": data.get("default_provider_id", ""),
+        "default_model": data.get("default_model", ""),
+        "providers": out,
+    }
+
+
+@router.post("/ai/providers")
+def upsert_ai_provider(body: AIProviderIn):
+    data = _load_ai_profiles()
+    providers = list(data.get("providers") or [])
+    pid = (body.id or "").strip() or f"prov_{_uuid.uuid4().hex[:8]}"
+    existing = next((p for p in providers if p.get("id") == pid), None)
+
+    api_key = body.api_key.strip()
+    if (not api_key or "..." in api_key) and existing:
+        api_key = str(existing.get("api_key") or "")
+    if not api_key:
+        raise HTTPException(400, "API Key 不能为空")
+
+    entry = {
+        "id": pid,
+        "name": body.name.strip() or pid,
+        "base_url": body.base_url.strip().rstrip("/"),
+        "api_key": api_key,
+        "provider_api": (body.provider_api or "openai-completions").strip(),
+        "models": sorted(set(m.strip() for m in body.models if m and m.strip())),
+    }
+    if existing:
+        providers = [entry if p.get("id") == pid else p for p in providers]
+    else:
+        providers.append(entry)
+
+    data["providers"] = providers
+    if body.set_default or not data.get("default_provider_id"):
+        data["default_provider_id"] = pid
+        if entry["models"] and not data.get("default_model"):
+            data["default_model"] = entry["models"][0]
+    _save_ai_profiles(data)
+    return {
+        "id": entry["id"],
+        "name": entry["name"],
+        "base_url": entry["base_url"],
+        "api_key_masked": _mask_key(entry["api_key"]),
+        "provider_api": entry["provider_api"],
+        "models": entry["models"],
+    }
+
+
+@router.delete("/ai/providers/{provider_id}", status_code=204)
+def delete_ai_provider(provider_id: str):
+    data = _load_ai_profiles()
+    providers = [p for p in data.get("providers", []) if p.get("id") != provider_id]
+    if len(providers) == len(data.get("providers", [])):
+        raise HTTPException(404, "Provider not found")
+    data["providers"] = providers
+    if data.get("default_provider_id") == provider_id:
+        data["default_provider_id"] = providers[0]["id"] if providers else ""
+    _save_ai_profiles(data)
+
+
+@router.post("/ai/fetch-models")
+def fetch_models_adhoc(body: FetchModelsIn):
+    models = _fetch_remote_models(body.base_url, body.api_key)
+    return {"models": models, "count": len(models)}
+
+
+@router.post("/ai/providers/{provider_id}/fetch-models")
+def fetch_models_for_provider(provider_id: str):
+    data = _load_ai_profiles()
+    providers = list(data.get("providers") or [])
+    target = next((p for p in providers if p.get("id") == provider_id), None)
+    if not target:
+        raise HTTPException(404, "Provider not found")
+    models = _fetch_remote_models(str(target.get("base_url") or ""), str(target.get("api_key") or ""))
+    target["models"] = models
+    _save_ai_profiles(data)
+    return {"provider_id": provider_id, "models": models, "count": len(models)}
+
+
+@router.get("/projects/{project_id}/model")
+def get_project_model(project_id: str):
+    with get_conn() as conn:
+        get_project_or_404(conn, project_id)
+    pm = _load_project_models()
+    profiles = _load_ai_profiles()
+    override = pm.get(project_id)
+    if isinstance(override, dict):
+        prov = next((p for p in profiles.get("providers", []) if p.get("id") == override.get("provider_id")), None)
+        return {
+            "project_id": project_id,
+            "is_override": True,
+            "provider_id": override.get("provider_id", ""),
+            "provider_name": prov.get("name", override.get("provider_id", "")) if prov else override.get("provider_id", ""),
+            "model": override.get("model", ""),
+            "thinking": override.get("thinking", "auto"),
+        }
+    return {
+        "project_id": project_id,
+        "is_override": False,
+        "provider_id": profiles.get("default_provider_id", ""),
+        "provider_name": "默认配置",
+        "model": profiles.get("default_model") or "kimi-k3.2-flash",
+        "thinking": "auto",
+    }
+
+
+@router.put("/projects/{project_id}/model")
+def set_project_model(project_id: str, body: ProjectModelSetIn):
+    from cairn.server.services import clear_project_reason
+
+    with get_conn() as conn:
+        proj = get_project_or_404(conn, project_id)
+        current_status = proj["status"]
+
+    profiles = _load_ai_profiles()
+    prov = next((p for p in profiles.get("providers", []) if p.get("id") == body.provider_id), None)
+    if not prov:
+        raise HTTPException(404, f"未找到 AI 配置: {body.provider_id}")
+    model = body.model.strip()
+    if not model:
+        raise HTTPException(400, "模型名称不能为空")
+    thinking = (body.thinking or "auto").strip()
+    if thinking not in ("auto", "off", "low", "medium", "high", "xhigh"):
+        thinking = "auto"
+
+    pm = _load_project_models()
+    pm[project_id] = {
+        "provider_id": body.provider_id,
+        "model": model,
+        "thinking": thinking,
+        "updated_at": utcnow(),
+    }
+    _save_project_models(pm)
+
+    restarted = False
+    if current_status == "active" and body.restart_if_running:
+        # Cleanly stop current active execution (cancels in-flight worker), then resume with new model!
+        with get_conn() as conn:
+            conn.execute("UPDATE projects SET status = 'stopped' WHERE id = ?", (project_id,))
+            conn.execute("UPDATE intents SET worker = NULL WHERE project_id = ? AND concluded_at IS NULL", (project_id,))
+            clear_project_reason(conn, project_id)
+        _time.sleep(1.5)
+        with get_conn() as conn:
+            conn.execute("UPDATE projects SET status = 'active' WHERE id = ?", (project_id,))
+        restarted = True
+    elif current_status == "stopped" and body.resume_if_stopped:
+        with get_conn() as conn:
+            conn.execute("UPDATE projects SET status = 'active' WHERE id = ?", (project_id,))
+        restarted = True
+
+    return {
+        "project_id": project_id,
+        "provider_id": body.provider_id,
+        "provider_name": prov.get("name", body.provider_id),
+        "model": model,
+        "thinking": thinking,
+        "restarted": restarted,
+    }

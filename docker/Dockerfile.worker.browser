@@ -1,0 +1,35 @@
+FROM cairn-worker-ciscn:pre-browser
+
+USER kali
+WORKDIR /home/kali/workspace
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
+
+# Install vercel-labs/agent-browser globally + Chromium & system deps (clean caches afterwards)
+RUN (sudo npm install -g agent-browser --registry=https://registry.npmmirror.com || \
+     sudo npm install -g agent-browser) && \
+    (agent-browser install --with-deps || \
+     (sudo DEBIAN_FRONTEND=noninteractive env PATH="$PATH" HOME=/home/kali agent-browser install --with-deps && \
+      sudo chown -R kali:kali /home/kali/.cache /home/kali/.agent-browser 2>/dev/null || true)) && \
+    sudo npm cache clean --force && \
+    npm cache clean --force && \
+    sudo apt-get clean && \
+    sudo rm -rf /var/lib/apt/lists/* /tmp/*
+
+# Sync updated ciscn_rules.txt (including agent-browser workflow) into workspace AGENTS.md & CLAUDE.md
+COPY configs/ciscn_rules.txt /tmp/ciscn_rules.txt
+RUN python3 - << 'PY'
+from pathlib import Path
+rules = Path("/tmp/ciscn_rules.txt").read_text(encoding="utf-8").strip()
+marker = "# CISCN 赛场硬性作战纪律"
+for target in (Path("/home/kali/workspace/AGENTS.md"), Path("/home/kali/workspace/CLAUDE.md")):
+    txt = target.read_text(encoding="utf-8")
+    if marker in txt:
+        txt = txt[:txt.index(marker)].rstrip()
+    target.write_text(txt + "\n\n" + rules + "\n", encoding="utf-8")
+print("Synced AGENTS.md & CLAUDE.md with updated ciscn_rules.txt")
+PY
+RUN sudo rm -f /tmp/ciscn_rules.txt
+
+WORKDIR /home/kali/workspace

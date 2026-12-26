@@ -1,0 +1,19 @@
+[Unit]
+Description=Cairn CTF Dispatcher (CISCN)
+After=network.target docker.service cairn-server.service
+Requires=cairn-server.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/cairn-ciscn
+Environment=CAIRN_UPLOADS_DIR=/opt/cairn-ciscn/uploads
+Environment=CAIRN_CISCN_ROOT=/opt/cairn-ciscn
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/cairn-ciscn/Cairn/cairn/.venv/bin/cairn dispatch --config /opt/cairn-ciscn/configs/active_dispatch.yaml
+Restart=on-failure
+RestartSec=5
+StandardOutput=append:/opt/cairn-ciscn/logs/dispatcher.log
+StandardError=append:/opt/cairn-ciscn/logs/dispatcher.log
+
+[Install]
+WantedBy=multi-user.target

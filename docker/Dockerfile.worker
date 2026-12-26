@@ -1,0 +1,93 @@
+FROM ghcr.io/oritera/cairn-worker-container:latest
+
+USER kali
+WORKDIR /home/kali/workspace
+
+ENV TERM=xterm-256color \
+    PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
+    PIP_TRUSTED_HOST=pypi.tuna.tsinghua.edu.cn \
+    PIP_BREAK_SYSTEM_PACKAGES=1 \
+    PIP_NO_CACHE_DIR=1 \
+    DEBIAN_FRONTEND=noninteractive
+
+# 1. System tools for Pwn / Reverse / Crypto / Web (skip already installed, non-fatal per package)
+RUN sudo apt-get update && \
+    for pkg in gdb binwalk tshark strace ltrace file patchelf sqlmap ffuf; do \
+      if command -v "$pkg" >/dev/null 2>&1 || dpkg -s "$pkg" >/dev/null 2>&1; then \
+        echo "[SKIP] apt $pkg already installed"; \
+      else \
+        echo "[INSTALL] apt $pkg"; \
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$pkg" \
+          || echo "[WARN] apt install failed for $pkg, continuing..."; \
+      fi; \
+    done && \
+    sudo apt-get clean && \
+    sudo rm -rf /var/lib/apt/lists/*
+
+# 2. CPU-only PyTorch (via PyTorch CPU wheel index to minimize image size)
+RUN python3 -c "import torch" >/dev/null 2>&1 && echo "[SKIP] torch already installed" || \
+    (pip3 install --no-cache-dir --break-system-packages \
+       --index-url https://download.pytorch.org/whl/cpu \
+       --extra-index-url https://pypi.tuna.tsinghua.edu.cn/simple \
+       torch || echo "[WARN] torch install failed, continuing...")
+
+# 3. AI Security + Pwn/Reverse/Crypto + Web Python packages (Tsinghua PyPI, skip existing, non-fatal)
+RUN for spec in \
+      "numpy:numpy" \
+      "scipy:scipy" \
+      "pandas:pandas" \
+      "scikit-learn:sklearn" \
+      "onnx:onnx" \
+      "onnxruntime:onnxruntime" \
+      "pillow:PIL" \
+      "transformers:transformers" \
+      "safetensors:safetensors" \
+      "httpx:httpx" \
+      "pwntools:pwn" \
+      "z3-solver:z3" \
+      "pycryptodome:Crypto" \
+      "ROPgadget:ropgadget" \
+      "capstone:capstone" \
+      "keystone-engine:keystone" \
+      "unicorn:unicorn" \
+      "requests:requests" \
+      "beautifulsoup4:bs4"; do \
+      pkg="${spec%%:*}"; \
+      mod="${spec##*:}"; \
+      if python3 -c "import ${mod}" >/dev/null 2>&1; then \
+        echo "[SKIP] pip $pkg ($mod already importable)"; \
+      else \
+        echo "[INSTALL] pip $pkg"; \
+        pip3 install --no-cache-dir --break-system-packages \
+          -i https://pypi.tuna.tsinghua.edu.cn/simple "$pkg" \
+          || echo "[WARN] pip install failed for $pkg, continuing..."; \
+      fi; \
+    done
+
+# 3b. Retry any large wheels that dropped mid-download using Aliyun / NJU domestic mirrors
+RUN python3 -c "import z3" >/dev/null 2>&1 && echo "[SKIP] z3 already installed" || \
+    pip3 install --no-cache-dir --break-system-packages --retries 5 --timeout 120 \
+      -i https://mirrors.aliyun.com/pypi/simple/ z3-solver \
+    || echo "[WARN] z3-solver retry failed, continuing..."
+
+RUN python3 -c "import torch" >/dev/null 2>&1 && echo "[SKIP] torch already installed" || \
+    (pip3 install --no-cache-dir --break-system-packages --retries 5 --timeout 180 \
+       --index-url https://mirrors.nju.edu.cn/pytorch/whl/cpu \
+       --extra-index-url https://mirrors.aliyun.com/pypi/simple/ torch || \
+     echo "[WARN] torch retry failed, continuing...")
+
+RUN python3 -c "import z3" >/dev/null 2>&1 || \
+    pip3 install --no-cache-dir --break-system-packages --retries 5 --timeout 180 \
+      -i https://mirrors.aliyun.com/pypi/simple/ z3-solver || \
+    (sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-z3 && sudo apt-get clean && sudo rm -rf /var/lib/apt/lists/*)
+
+ENV PATH="/home/kali/.local/bin:${PATH}"
+
+# 4. Append CISCN hard discipline to workspace AGENTS.md / CLAUDE.md
+COPY configs/ciscn_rules.txt /tmp/ciscn_rules.txt
+RUN (printf "\n\n" && cat /tmp/ciscn_rules.txt) | sudo tee -a /home/kali/workspace/AGENTS.md >/dev/null && \
+    (printf "\n\n" && cat /tmp/ciscn_rules.txt) | sudo tee -a /home/kali/workspace/CLAUDE.md >/dev/null && \
+    sudo chown kali:kali /home/kali/workspace/AGENTS.md /home/kali/workspace/CLAUDE.md && \
+    sudo rm -f /tmp/ciscn_rules.txt
+
+WORKDIR /home/kali/workspace

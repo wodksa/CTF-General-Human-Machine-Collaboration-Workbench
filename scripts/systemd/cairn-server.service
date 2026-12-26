@@ -1,0 +1,15 @@
+[Unit]
+Description=Cairn CTF Server & Web UI (CISCN)
+After=network.target docker.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/cairn-ciscn
+ExecStart=/opt/cairn-ciscn/Cairn/cairn/.venv/bin/cairn serve --host 0.0.0.0 --port 8090 --db-path /opt/cairn-ciscn/data/cairn.db
+Restart=on-failure
+RestartSec=3
+StandardOutput=append:/opt/cairn-ciscn/logs/server.log
+StandardError=append:/opt/cairn-ciscn/logs/server.log
+
+[Install]
+WantedBy=multi-user.target

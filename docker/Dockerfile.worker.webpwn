@@ -1,0 +1,62 @@
+FROM cairn-worker-ciscn:pre-webpwn
+
+USER kali
+WORKDIR /home/kali/workspace
+
+ENV PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/ \
+    PIP_BREAK_SYSTEM_PACKAGES=1 \
+    PIP_NO_CACHE_DIR=1
+
+# 1. Python Web & Pwn CTF utilities (git-dumper, flask-unsign, ropper, LibcSearcher)
+RUN for pkg in git-dumper flask-unsign ropper LibcSearcher; do \
+      echo "[INSTALL] pip $pkg"; \
+      pip3 install --no-cache-dir --break-system-packages --retries 3 --timeout 60 \
+        -i https://mirrors.aliyun.com/pypi/simple/ "$pkg" || \
+      pip3 install --no-cache-dir --break-system-packages --retries 3 --timeout 60 \
+        -i https://pypi.tuna.tsinghua.edu.cn/simple "$pkg" || \
+      echo "[WARN] pip install failed for $pkg, continuing..."; \
+    done
+
+# 2. Ruby Pwn CTF utilities (one_gadget, seccomp-tools)
+RUN (sudo gem install --no-document --source https://gems.ruby-china.com/ one_gadget seccomp-tools || \
+     sudo gem install --no-document one_gadget seccomp-tools || \
+     echo "[WARN] gem install failed, continuing...")
+
+# 3. Lightweight GDB enhancement (gef.py) & fast CTF Web wordlist
+RUN (curl -fsSL --max-time 25 https://raw.githubusercontent.com/hugsy/gef/main/gef.py -o /home/kali/.gdbinit-gef.py && \
+     echo "source /home/kali/.gdbinit-gef.py" > /home/kali/.gdbinit) || \
+    echo "[WARN] gef download skipped"
+
+RUN mkdir -p /home/kali/wordlists && \
+    printf '%s\n' \
+      robots.txt sitemap.xml .git/HEAD .git/config .env .env.bak .DS_Store \
+      .htaccess .htpasswd phpinfo.php info.php index.php.bak index.php~ \
+      www.zip backup.zip backup.tar.gz source.zip src.zip web.zip flag flag.txt \
+      admin login register api api/v1 swagger.json openapi.json docs graphql \
+      console debug status health metrics actuator actuator/env actuator/heapdump \
+      package.json composer.json requirements.txt Dockerfile docker-compose.yml \
+      app.py main.py server.js config.php config.py settings.py upload uploads \
+      static assets js css \
+      > /home/kali/wordlists/ctf_web_fast.txt && \
+    if [ -f /usr/share/wordlists/dirb/common.txt ]; then \
+      cat /usr/share/wordlists/dirb/common.txt >> /home/kali/wordlists/ctf_web_fast.txt; \
+    fi && \
+    awk '!seen[$0]++' /home/kali/wordlists/ctf_web_fast.txt > /home/kali/wordlists/ctf_web_fast.uniq && \
+    mv /home/kali/wordlists/ctf_web_fast.uniq /home/kali/wordlists/ctf_web_fast.txt
+
+# 4. Sync updated ciscn_rules.txt into workspace AGENTS.md & CLAUDE.md
+COPY configs/ciscn_rules.txt /tmp/ciscn_rules.txt
+RUN python3 - << 'PY'
+from pathlib import Path
+rules = Path("/tmp/ciscn_rules.txt").read_text(encoding="utf-8").strip()
+marker = "# CISCN 赛场硬性作战纪律"
+for target in (Path("/home/kali/workspace/AGENTS.md"), Path("/home/kali/workspace/CLAUDE.md")):
+    txt = target.read_text(encoding="utf-8")
+    if marker in txt:
+        txt = txt[:txt.index(marker)].rstrip()
+    target.write_text(txt + "\n\n" + rules + "\n", encoding="utf-8")
+print("Synced AGENTS.md & CLAUDE.md with Web+Pwn rules")
+PY
+RUN sudo rm -f /tmp/ciscn_rules.txt
+
+WORKDIR /home/kali/workspace

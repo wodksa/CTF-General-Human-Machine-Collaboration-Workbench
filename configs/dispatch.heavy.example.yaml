@@ -1,0 +1,63 @@
+# CISCN 重炮攻坚档配置模板 (Heavy Assault · Pi Agent)
+# 复制为 dispatch.heavy.yaml (chmod 600) 并填入你的真实 Base URL 与 API Key
+server: "http://127.0.0.1:8090"
+
+common_env:
+  NO_PROXY: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1,localhost"
+  no_proxy: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1,localhost"
+  TERM: "xterm-256color"
+  PI_OFFLINE: "1"
+  PI_TELEMETRY: "0"
+
+runtime:
+  interval: 3
+  max_workers: 8
+  max_running_projects: 2
+  max_project_workers: 4
+  healthcheck_timeout: 30
+  worker_healthcheck: "startup_and_task"
+  execution: "container"
+  prompt_group: "ciscn"
+
+tasks:
+  bootstrap:
+    timeout: 480
+    conclude_timeout: 120
+  reason:
+    timeout: 240
+    max_intents: 3
+  explore:
+    timeout: 480
+    conclude_timeout: 120
+
+container:
+  image: "cairn-worker-ciscn:latest"
+  network_mode: "host"
+  completed_action: "stop"
+
+workers:
+  - name: "pi_primary_heavy"
+    type: "pi"
+    task_types: [bootstrap, reason, explore]
+    max_running: 4
+    priority: 0
+    env:
+      PI_MODEL: "kimi-k3.2-flash"
+      PI_BASE_URL: "https://api.example.com/v1"
+      PI_API_KEY: "<YOUR_API_KEY>"
+      PI_PROVIDER_API: "openai-completions"
+      PI_MODEL_CONTEXT_WINDOW: "262144"
+      PI_THINKING: "xhigh"
+
+  - name: "pi_fallback_heavy"
+    type: "pi"
+    task_types: [bootstrap, reason, explore]
+    max_running: 4
+    priority: 1
+    env:
+      PI_MODEL: "glm-5.3-flash"
+      PI_BASE_URL: "https://api.example.com/v1"
+      PI_API_KEY: "<YOUR_API_KEY>"
+      PI_PROVIDER_API: "openai-completions"
+      PI_MODEL_CONTEXT_WINDOW: "262144"
+      PI_THINKING: "xhigh"
