@@ -35,6 +35,16 @@ app.include_router(workbench.router)
 app.include_router(terminal.router)
 
 
+@app.middleware("http")
+async def no_stale_ui_cache(request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.endswith("/index.html") or path.endswith("/workbench.js"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
+
 @app.get("/", include_in_schema=False)
 def index():
     return FileResponse(STATIC_DIR / "index.html")

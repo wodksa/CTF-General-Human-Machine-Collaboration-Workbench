@@ -318,14 +318,28 @@ window.workbenchMixin = function workbenchMixin() {
       } catch {}
     },
 
+    // ── Reliable non-popup-blocked file download helper ──
+    triggerFileDownload(url) {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = '';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => a.remove(), 1000);
+    },
+
     // ── Unified 4-Tab Settings Center ──
     async openSettingsCenter(tab = 'perf') {
       this.settingsTab = tab;
       this.showSettingsCenter = true;
+      const comp0 = this.activeCompetitionObj();
+      if (comp0 && comp0.id) this.editCompetition(comp0);
       await Promise.all([
         this.loadRuntimeLimits(),
         this.loadAiProviders(),
         this.loadSettings(),
+        (this.warroom.competitions || []).length ? Promise.resolve() : this.loadWarroom(true),
       ]);
       const comp = this.activeCompetitionObj();
       if (comp && comp.id) this.editCompetition(comp);
@@ -487,7 +501,8 @@ window.workbenchMixin = function workbenchMixin() {
 
     exportCompetitionAll(compId) {
       const cid = compId || this.activeCompId || 'default_ctf';
-      window.open(`/ciscn/competitions/${encodeURIComponent(cid)}/export-all`, '_blank');
+      this.showToast('正在打包本场所有 WriteUp 与 AI 原始会话 (.jsonl)...');
+      this.triggerFileDownload(`/ciscn/competitions/${encodeURIComponent(cid)}/export-all`);
     },
 
     // ── Raw AI Session .jsonl Download ──
@@ -499,8 +514,8 @@ window.workbenchMixin = function workbenchMixin() {
           this.showToast('该题尚未产生 AI 会话日志（.jsonl），请等待 AI 运行后再下载', 'error');
           return;
         }
-        window.open(`/ciscn/projects/${encodeURIComponent(projectId)}/session-jsonl`, '_blank');
-        this.showToast(`正在下载原始 AI 会话文件（${info.session_files} 段会话，${this.formatBytes(info.bytes)}）`);
+        this.triggerFileDownload(`/ciscn/projects/${encodeURIComponent(projectId)}/session-jsonl`);
+        this.showToast(`开始下载原始 AI 会话文件（${info.session_files} 段会话，${this.formatBytes(info.bytes)}）`);
       } catch (e) {
         this.showToast(e.message, 'error');
       }

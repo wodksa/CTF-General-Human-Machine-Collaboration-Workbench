@@ -16,7 +16,7 @@
 <script src="/static/vendor/cytoscape-elk.js"></script>
 <script src="/static/vendor/xterm.min.js"></script>
 <script src="/static/vendor/xterm-addon-fit.min.js"></script>
-<script src="/static/workbench.js"></script>
+<script src="/static/workbench.js?v=20261230v4"></script>
 <script defer src="/static/vendor/alpine.min.js"></script>
 <style>
   [x-cloak] { display: none !important; }
@@ -841,7 +841,7 @@
 
     <div class="flex justify-end gap-2 pt-2">
       <button type="button" @click="showNewProject = false" class="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700">取消</button>
-      <button type="button" @click="createProject()" :disabled="!newProject.title || !newProject.origin || !newProject.goal"
+      <button type="button" @click="createProject()" :disabled="!newProject.title.trim() || !newProject.origin.trim()"
         class="px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold disabled:opacity-35">创建并自动开跑</button>
     </div>
   </div>
@@ -3647,9 +3647,9 @@ function cairnApp() {
         const actor = this.actorName();
         const hintContents = this.newProject.hints.filter(h => h.content?.trim());
         const body = {
-          title: this.newProject.title,
-          origin: this.newProject.origin,
-          goal: this.newProject.goal,
+          title: this.newProject.title.trim(),
+          origin: this.newProject.origin.trim(),
+          goal: (this.newProject.goal || '').trim() || '获取并验证本题真实 Flag',
           bootstrap_enabled: this.newProject.bootstrap
         };
         const hints = hintContents.map(h => ({ content: h.content.trim(), creator: actor }));
@@ -4066,6 +4066,13 @@ function cairnApp() {
     },
 
     async openNewProjectModal() {
+      this.newProject.competition_id = this.activeCompId || this.warroom.active_competition_id || 'default_ctf';
+      if (!(this.newProject.goal || '').trim()) {
+        this.newProject.goal = '获取并验证本题真实 Flag';
+      }
+      this.showAdvancedCreate = false;
+      this.triageResult = null;
+      this.showNewProject = true;
       await this.loadAiProviders();
       if (!this.newProject.provider_id && this.defaultProviderId) {
         this.newProject.provider_id = this.defaultProviderId;
@@ -4076,10 +4083,6 @@ function cairnApp() {
           ? this.defaultModelName
           : (list[0] || this.defaultModelName || '');
       }
-      this.newProject.competition_id = this.activeCompId || this.warroom.active_competition_id || 'default_ctf';
-      this.showAdvancedCreate = false;
-      this.triageResult = null;
-      this.showNewProject = true;
     },
 
     onNewProjectProviderChange() {
@@ -4209,6 +4212,7 @@ function cairnApp() {
     },
 
     async openSwitchModelModal() {
+      this.showSwitchModelModal = true;
       await this.loadAiProviders();
       await this.loadProjectModel(this.selectedProjectId);
       const pid = this.currentProjectModel.provider_id || this.defaultProviderId || (this.aiProviders[0]?.id || '');
@@ -4223,7 +4227,6 @@ function cairnApp() {
         restart_if_running: true,
         resume_if_stopped: true,
       };
-      this.showSwitchModelModal = true;
     },
 
     projectModelBadgeText() {
