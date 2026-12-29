@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import PurePosixPath
 from typing import Any
@@ -191,6 +192,13 @@ class PiDriver(WorkerDriver):
 
     @staticmethod
     def _agent_dir(worker: WorkerConfig) -> str:
+        env = worker.env or {}
+        model = (env.get("PI_MODEL") or "").strip()
+        base = (env.get("PI_BASE_URL") or "").strip()
+        api = (env.get("PI_PROVIDER_API") or "").strip()
+        if model or base:
+            sig = hashlib.sha256(f"{base}|{api}|{model}".encode("utf-8")).hexdigest()[:8]
+            return str(PurePosixPath("/tmp/cairn-pi") / f"{worker.name}-{sig}")
         return str(PurePosixPath("/tmp/cairn-pi") / worker.name)
 
     @staticmethod

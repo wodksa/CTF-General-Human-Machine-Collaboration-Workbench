@@ -1,0 +1,5 @@
+## 赛道特化指引：AI 安全题型（模型审计、对抗样本与推理分析）
+- 首步检查 `/home/kali/workspace/attachments/` 中的模型权重与脚本格式（`.pt`/`.pth`/`.onnx`/`.safetensors`/`.pkl`/`.npy`），注意安全加载并检查 Pickle/权重层结构/隐藏张量或自定义算子。
+- 预装工具：CPU 版 `torch`、`onnx`、`onnxruntime`、`transformers`、`safetensors`、`numpy`、`scipy`、`pandas`、`scikit-learn`、`pillow`、`httpx`。
+- 针对分类器/对抗样本/后门检测题，编写 Python/PyTorch 批处理脚本进行梯度分析、权重统计、输入优化或远程接口查询（控制速率与预算）。
+- 确认获取真实 Flag 后保留完整 `solve.py` 与验证日志。

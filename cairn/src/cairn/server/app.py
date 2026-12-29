@@ -7,7 +7,7 @@ from fastapi.staticfiles import StaticFiles
 
 from cairn import __version__
 from cairn.server import db
-from cairn.server.routers import ciscn, export, hints, intents, projects, settings
+from cairn.server.routers import ciscn, export, hints, intents, projects, settings, terminal, workbench
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -31,6 +31,8 @@ app.include_router(hints.router)
 app.include_router(intents.router)
 app.include_router(export.router)
 app.include_router(ciscn.router)
+app.include_router(workbench.router)
+app.include_router(terminal.router)
 
 
 @app.get("/", include_in_schema=False)

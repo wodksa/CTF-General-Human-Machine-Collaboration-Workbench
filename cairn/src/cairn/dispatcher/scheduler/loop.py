@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import logging
+import os
 import shutil
 import subprocess
 import time
@@ -50,8 +52,13 @@ class DispatcherLoop:
         else:
             assert self.config.container is not None
             self.container_manager = ContainerManager(self.config.container)
-        self.executor = ThreadPoolExecutor(max_workers=self.config.runtime.max_workers)
-        self.cleanup_executor = ThreadPoolExecutor(max_workers=max(1, min(8, self.config.runtime.max_workers)))
+        ciscn_mode = bool(os.environ.get("CAIRN_CISCN_ROOT", "").strip())
+        pool_workers = max(64, self.config.runtime.max_workers) if ciscn_mode else self.config.runtime.max_workers
+        cleanup_workers = 16 if ciscn_mode else max(1, min(8, self.config.runtime.max_workers))
+        self.executor = ThreadPoolExecutor(max_workers=pool_workers)
+        self.cleanup_executor = ThreadPoolExecutor(max_workers=cleanup_workers)
+        self._limits_cache: tuple[float, dict[str, int]] | None = None
+        self._meta_cache: tuple[float, dict[str, dict[str, str]]] | None = None
         self.futures: dict[Future[str], RunningTask] = {}
         self.cleanup_futures: dict[Future[bool], tuple[str, str | None, str | None]] = {}
         self.reason_checkpoints: dict[str, ReasonCheckpoint] = {}
@@ -188,18 +195,82 @@ class DispatcherLoop:
             return path, False
         return path, result.returncode == 0
 
+    def _effective_limits(self) -> tuple[int, int, int]:
+        """Return (max_workers, max_running_projects, max_project_workers).
+        When CAIRN_CISCN_ROOT is set, live-reloads configs/runtime_limits.json without restarting dispatcher.
+        """
+        default_mw = self.config.runtime.max_workers
+        default_mrp = self.config.runtime.max_running_projects
+        default_mpw = self.config.runtime.max_project_workers
+        ciscn_root = os.environ.get("CAIRN_CISCN_ROOT", "").strip()
+        if not ciscn_root:
+            return default_mw, default_mrp, default_mpw
+        limits_file = Path(ciscn_root) / "configs" / "runtime_limits.json"
+        if not limits_file.is_file():
+            return default_mw, default_mrp, default_mpw
+        try:
+            mtime = limits_file.stat().st_mtime
+            cache = getattr(self, "_limits_cache", None)
+            if cache is not None and cache[0] == mtime:
+                raw = cache[1]
+            else:
+                loaded = json.loads(limits_file.read_text(encoding="utf-8"))
+                raw = loaded if isinstance(loaded, dict) else {}
+                self._limits_cache = (mtime, raw)
+            mw = max(1, min(64, int(raw.get("max_workers", default_mw))))
+            mrp = max(1, min(30, int(raw.get("max_running_projects", default_mrp))))
+            mpw = max(1, min(8, int(raw.get("max_project_workers", default_mpw))))
+            mpw = min(mpw, mw)
+            return mw, mrp, mpw
+        except Exception:
+            return default_mw, default_mrp, default_mpw
+
+    def _project_priority_rank(self, project_id: str) -> int:
+        """Priority ordering: high=0, normal=1, low=2."""
+        ciscn_root = os.environ.get("CAIRN_CISCN_ROOT", "").strip()
+        if not ciscn_root:
+            return 1
+        meta_file = Path(ciscn_root) / "configs" / "project_meta.json"
+        if not meta_file.is_file():
+            return 1
+        try:
+            mtime = meta_file.stat().st_mtime
+            cache = getattr(self, "_meta_cache", None)
+            if cache is not None and cache[0] == mtime:
+                meta = cache[1]
+            else:
+                loaded = json.loads(meta_file.read_text(encoding="utf-8"))
+                meta = loaded if isinstance(loaded, dict) else {}
+                self._meta_cache = (mtime, meta)
+            entry = meta.get(project_id)
+            if isinstance(entry, dict):
+                prio = str(entry.get("priority") or "normal").lower()
+                if prio == "high":
+                    return 0
+                if prio == "low":
+                    return 2
+        except Exception:
+            pass
+        return 1
+
     def _dispatch_available(self, summaries: list[ProjectSummary]) -> None:
-        if len(self.futures) >= self.config.runtime.max_workers:
+        max_workers, max_running_projects, max_project_workers = self._effective_limits()
+        if len(self.futures) >= max_workers:
             self._log_changed(
                 "dispatch/global",
                 logging.INFO,
-                "skip dispatch because max_workers reached running_tasks=%s",
+                "skip dispatch because max_workers reached running_tasks=%s max_workers=%s",
                 len(self.futures),
+                max_workers,
             )
             return
         active = [summary for summary in summaries if summary.status == "active"]
         if not active:
             self._log_changed("dispatch/global", logging.INFO, "skip dispatch because no active projects")
+            return
+
+        if os.environ.get("CAIRN_CISCN_ROOT", "").strip():
+            self._dispatch_available_fair_share(active, max_workers, max_running_projects, max_project_workers)
             return
 
         running_projects = self._ordered_projects(
@@ -210,16 +281,16 @@ class DispatcherLoop:
         )
 
         dispatched = True
-        while dispatched and len(self.futures) < self.config.runtime.max_workers:
+        while dispatched and len(self.futures) < max_workers:
             dispatched = False
             for summary in running_projects:
                 if self._try_dispatch_project(summary):
                     dispatched = True
-                    if len(self.futures) >= self.config.runtime.max_workers:
+                    if len(self.futures) >= max_workers:
                         return
             if dispatched:
                 continue
-            if self._running_project_count(active) >= self.config.runtime.max_running_projects:
+            if self._running_project_count(active) >= max_running_projects:
                 self._log_changed(
                     "dispatch/idle-limit",
                     logging.INFO,
@@ -228,7 +299,7 @@ class DispatcherLoop:
                 )
                 return
             for summary in idle_projects:
-                if self._running_project_count(active) >= self.config.runtime.max_running_projects:
+                if self._running_project_count(active) >= max_running_projects:
                     self._log_changed(
                         "dispatch/idle-limit",
                         logging.INFO,
@@ -239,6 +310,47 @@ class DispatcherLoop:
                 if self._try_dispatch_project(summary):
                     dispatched = True
                     break
+
+    def _dispatch_available_fair_share(
+        self,
+        active: list[ProjectSummary],
+        max_workers: int,
+        max_running_projects: int,
+        max_project_workers: int,
+    ) -> None:
+        """Two-pass priority-aware Fair-Share Scheduler:
+        Pass 1: Guarantee every active project (up to max_running_projects) gets at least 1 running task
+                so new/parallel challenges NEVER starve behind a single busy challenge.
+        Pass 2: Round-robin parallel scale-up up to max_project_workers per project until max_workers is full.
+        """
+        ordered = self._ordered_projects(active)
+        ordered.sort(key=lambda s: self._project_priority_rank(s.id))
+
+        # Pass 1: Give every active project without a currently running task its 1st slot
+        for summary in ordered:
+            if len(self.futures) >= max_workers:
+                return
+            if self._project_running_task_count(summary.id) > 0:
+                continue
+            is_tracked = summary.id in self.runtime_project_ids
+            if not is_tracked and self._running_project_count(active) >= max_running_projects:
+                continue
+            self._try_dispatch_project(summary)
+
+        # Pass 2: Fill remaining slots round-robin up to max_project_workers per project
+        for target_cap in range(2, max_project_workers + 1):
+            progress = True
+            while progress and len(self.futures) < max_workers:
+                progress = False
+                for summary in ordered:
+                    if len(self.futures) >= max_workers:
+                        return
+                    if summary.id not in self.runtime_project_ids and self._running_project_count(active) >= max_running_projects:
+                        continue
+                    if self._project_running_task_count(summary.id) >= target_cap:
+                        continue
+                    if self._try_dispatch_project(summary):
+                        progress = True
 
     def _ordered_projects(self, summaries: list[ProjectSummary]) -> list[ProjectSummary]:
         if not summaries:
@@ -263,7 +375,8 @@ class DispatcherLoop:
                 container_name,
             )
             return False
-        if self._project_running_task_count(summary.id) >= self.config.runtime.max_project_workers:
+        _, _, max_project_workers = self._effective_limits()
+        if self._project_running_task_count(summary.id) >= max_project_workers:
             self._log_changed(
                 f"{skip_scope}:max_project_workers",
                 logging.INFO,
@@ -552,13 +665,16 @@ class DispatcherLoop:
         blocked_rejected: list[str] = []
         blocked_task_type: list[str] = []
         running_counts = self._worker_counts()
+        ciscn_mode = bool(os.environ.get("CAIRN_CISCN_ROOT", "").strip())
+        eff_max_workers, _, _ = self._effective_limits()
         for worker in self.config.workers:
             if task_type not in worker.task_types:
                 blocked_task_type.append(worker.name)
                 continue
             running = running_counts.get(worker.name, 0)
-            if running >= worker.max_running:
-                blocked_busy.append(f"{worker.name}({running}/{worker.max_running})")
+            worker_cap = max(worker.max_running, eff_max_workers) if (ciscn_mode and worker.type == "pi") else worker.max_running
+            if running >= worker_cap:
+                blocked_busy.append(f"{worker.name}({running}/{worker_cap})")
                 continue
             unhealthy_until = self.worker_unhealthy_until.get(worker.name, 0)
             if unhealthy_until > now:

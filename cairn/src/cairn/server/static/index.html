@@ -3,8 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Cairn · 探索引擎</title>
+<title>Cairn · CTF 人机协同指挥台</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/vendor/xterm.css">
 <script src="/static/vendor/tailwindcss.js"></script>
 <script src="/static/vendor/dagre.min.js"></script>
 <script src="/static/vendor/cytoscape.min.js"></script>
@@ -13,6 +14,9 @@
 <script src="/static/vendor/cytoscape-klay.js"></script>
 <script src="/static/vendor/elk.bundled.js"></script>
 <script src="/static/vendor/cytoscape-elk.js"></script>
+<script src="/static/vendor/xterm.min.js"></script>
+<script src="/static/vendor/xterm-addon-fit.min.js"></script>
+<script src="/static/workbench.js"></script>
 <script defer src="/static/vendor/alpine.min.js"></script>
 <style>
   [x-cloak] { display: none !important; }
@@ -286,13 +290,48 @@
         <span>🙋 AI求助</span>
         <span class="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px]" x-text="humanRequests.length"></span>
       </button>
+      <button type="button" @click="switchView('warroom')"
+        class="h-7 px-2.5 rounded-lg border border-slate-800 bg-slate-900 text-xs font-semibold text-amber-300 hover:bg-slate-800 transition inline-flex items-center gap-1.5 shadow-sm"
+        title="进入多题并发大屏观战台（实时监控所有 Agent、Flag 弹窗核验与 AI 自动写 WP）">
+        <span>📺 大屏观战台</span>
+        <span x-show="(warroom.stats?.pending_confirm || 0) > 0"
+          class="px-1.5 rounded-full bg-rose-500 text-white text-[10px] animate-bounce"
+          x-text="warroom.stats.pending_confirm"></span>
+      </button>
+      <button type="button" @click="openCompModal()"
+        class="h-7 px-2.5 rounded-lg border border-amber-200 bg-amber-50/70 text-xs text-amber-800 hover:bg-amber-100 transition inline-flex items-center gap-1"
+        title="赛事分组、合规档位（手动/半自动/全自动）、CTFd/GZCTF/CDP平台对接与 WP 模板">
+        <span>🏆 赛事/平台</span>
+      </button>
+      <button type="button" @click="openConcurrencyModal()"
+        class="h-7 px-2.5 rounded-lg border text-xs transition inline-flex items-center gap-1.5"
+        :class="{
+          'border-emerald-200 bg-emerald-50/60 text-emerald-700 hover:bg-emerald-100': warroom.assessment?.level === 'safe',
+          'border-amber-200 bg-amber-50/70 text-amber-700 hover:bg-amber-100': warroom.assessment?.level === 'warn',
+          'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100': warroom.assessment?.level === 'overload'
+        }"
+        title="拖动调节多题/单题并发滑块并查看宿主机硬件负载">
+        <span class="h-1.5 w-1.5 rounded-full"
+          :class="warroom.assessment?.level === 'overload' ? 'bg-rose-500' : (warroom.assessment?.level === 'warn' ? 'bg-amber-500' : 'bg-emerald-500')"></span>
+        <span x-text="`并发 ${warroom.limits?.max_running_projects || 4}题/${warroom.limits?.max_workers || 8}路`"></span>
+      </button>
+      <button type="button" @click="openCoopDrawer('browser')"
+        class="h-7 px-2.5 rounded-lg border border-sky-200 bg-sky-50/60 text-xs text-sky-700 hover:bg-sky-100 transition inline-flex items-center gap-1"
+        title="打开内置人机共享浏览器（登录赛题平台/过验证码，AI 经 CDP 共享同一会话）">
+        <span>🌐 浏览器</span>
+      </button>
+      <button type="button" @click="openCoopDrawer('terminal')"
+        class="h-7 px-2.5 rounded-lg border border-slate-300 bg-slate-100 text-xs text-slate-700 hover:bg-slate-200 transition inline-flex items-center gap-1"
+        title="打开内置 Web 共享终端（直连题目 Docker 容器或 Kali 宿主机）">
+        <span>💻 终端</span>
+      </button>
       <button type="button" @click="openAiConfigModal()" class="h-7 px-2.5 rounded-lg border border-indigo-200 text-xs text-indigo-600 hover:bg-indigo-50 transition inline-flex items-center gap-1.5" title="配置 AI Base URL / API Key 并一键获取模型列表">
         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3"/></svg>
-        AI 模型配置
+        AI 模型
       </button>
-      <button @click="openNewProjectModal()" class="h-7 px-2.5 rounded-lg border border-brand-200 text-xs text-brand-600 hover:bg-brand-50 transition inline-flex items-center gap-1.5">
+      <button @click="openNewProjectModal()" class="h-7 px-2.5 rounded-lg border border-brand-200 bg-brand-50/50 text-xs font-medium text-brand-700 hover:bg-brand-100 transition inline-flex items-center gap-1.5">
         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
-        新建项目
+        新建题目
       </button>
     </div>
     <div class="flex items-center gap-1.5 ml-1">
@@ -305,22 +344,50 @@
     </div>
   </header>
 
+  <!-- Competition Filter Strip -->
+  <div class="bg-white/70 border-b border-slate-200/60 px-4 py-1.5 flex items-center gap-2 text-xs overflow-x-auto shrink-0">
+    <span class="text-[11px] font-semibold text-slate-400 shrink-0">赛事分组：</span>
+    <button type="button" @click="warroomFilterComp = 'all'"
+      class="px-2.5 py-1 rounded-lg transition shrink-0"
+      :class="warroomFilterComp === 'all' ? 'bg-slate-800 text-white font-medium' : 'text-slate-600 hover:bg-slate-100'">全部赛事</button>
+    <template x-for="c in (warroom.competitions || [])" :key="'list-comp-' + c.id">
+      <button type="button" @click="warroomFilterComp = c.id"
+        class="px-2.5 py-1 rounded-lg transition shrink-0 inline-flex items-center gap-1.5"
+        :class="warroomFilterComp === c.id ? 'bg-brand-600 text-white font-medium' : 'text-slate-600 hover:bg-slate-100'">
+        <span x-text="c.name"></span>
+        <span class="text-[10px] opacity-75" x-text="c.compliance_mode === 'full_auto' ? '🚀' : (c.compliance_mode === 'semi_auto' ? '⚡' : '🔒')"></span>
+      </button>
+    </template>
+    <div class="flex-1"></div>
+    <button type="button" x-show="warroomFilterComp !== 'all'" @click="exportCompetitionAll(warroomFilterComp)"
+      class="px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-[11px] shrink-0">📦 整场导出 WP+日志</button>
+  </div>
+
   <div x-ref="projectListScroll" @scroll.passive="rememberProjectListScroll()" class="flex-1 overflow-y-auto p-4">
-    <template x-if="projects.length === 0">
+    <template x-if="filteredListProjects().length === 0">
       <div class="flex flex-col items-center justify-center h-full text-slate-400">
         <img src="/static/favicon.svg" alt="" class="w-20 h-20 mb-5 opacity-30">
-        <p class="text-lg font-medium text-slate-500">暂无项目</p>
-        <p class="text-sm mt-1">新建一个项目以开始探索</p>
+        <p class="text-lg font-medium text-slate-500">暂无题目</p>
+        <p class="text-sm mt-1">点击右上角「新建题目」或在「赛事/平台」中一键拉取赛题</p>
       </div>
     </template>
 
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-      <template x-for="p in projects" :key="p.id">
+      <template x-for="p in filteredListProjects()" :key="p.id">
         <div @click="openProject(p.id)"
           class="group h-full flex flex-col bg-white rounded-2xl border border-slate-200/60 p-5 cursor-pointer transition-all duration-200 hover:shadow-lg hover:shadow-slate-200/50 hover:border-slate-300 hover:-translate-y-0.5">
-          <div class="flex items-start justify-between mb-3">
-            <span class="text-[11px] font-mono text-slate-400 tracking-wide" x-text="p.id"></span>
-            <span class="px-1.5 py-0.5 rounded-full text-[9px] font-semibold uppercase tracking-[0.12em]"
+          <div class="flex items-start justify-between mb-3 gap-2">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="text-[11px] font-mono text-slate-400 tracking-wide" x-text="p.id"></span>
+              <span class="px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase"
+                :class="trackLightBadgeClass(projectMetaFor(p.id).track)"
+                x-text="(projectMetaFor(p.id).track || 'auto').toUpperCase()"></span>
+              <span x-show="projectMetaFor(p.id).flag_status === 'pending_confirm' || projectMetaFor(p.id).flag_status === 'submit_failed'"
+                class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[9px] font-bold animate-pulse">🚩 待核验Flag</span>
+              <span x-show="projectMetaFor(p.id).flag_status === 'confirmed_correct'"
+                class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[9px] font-bold">✅ AK</span>
+            </div>
+            <span class="px-1.5 py-0.5 rounded-full text-[9px] font-semibold uppercase tracking-[0.12em] shrink-0"
               :class="projectStatusBadgeClass(p.status)"
               x-text="projectStatusLabel(p.status)"></span>
           </div>
@@ -418,6 +485,252 @@
   </div>
 </div>
 
+<!-- ═══════════ WAR ROOM BIG-SCREEN VIEW ═══════════ -->
+<div x-show="view === 'warroom'" x-cloak class="flex-1 flex flex-col overflow-hidden bg-slate-950 text-slate-100">
+  <!-- War Room Header -->
+  <header class="bg-slate-900/95 border-b border-slate-800 px-4 py-2.5 flex flex-wrap items-center gap-2.5 shrink-0">
+    <div class="flex items-center gap-2">
+      <span class="inline-flex h-8 w-8 rounded-lg bg-gradient-to-br from-amber-500 to-rose-600 items-center justify-center text-white font-bold shadow">📺</span>
+      <div>
+        <div class="text-sm font-bold tracking-tight text-white leading-tight">Cairn CTF 大屏观战台</div>
+        <div class="text-[10px] text-slate-400 flex items-center gap-2">
+          <span :class="dispatcher.running ? 'text-emerald-400' : 'text-rose-400'" x-text="dispatcher.running ? '● 调度器在线' : '● 调度器停止'"></span>
+          <span x-text="`运行中 ${warroom.stats?.active || 0} 题 · 并发槽 ${warroom.stats?.working_slots || 0}/${warroom.limits?.max_workers || 8} · 已AK ${warroom.stats?.solved || 0}`"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-1.5 ml-2">
+      <select x-model="warroomFilterComp" class="h-7 px-2 rounded-lg bg-slate-800 border border-slate-700 text-xs text-slate-200 focus:outline-none">
+        <option value="all">全部赛事</option>
+        <template x-for="c in (warroom.competitions || [])" :key="'wr-c-' + c.id">
+          <option :value="c.id" x-text="`${c.name} (${c.compliance_mode === 'full_auto' ? '全自动' : (c.compliance_mode === 'semi_auto' ? '半自动' : '手动')})`"></option>
+        </template>
+      </select>
+      <select x-model="warroomFilterTrack" class="h-7 px-2 rounded-lg bg-slate-800 border border-slate-700 text-xs text-slate-200 focus:outline-none">
+        <option value="all">全赛道</option>
+        <template x-for="t in trackOptions" :key="'wr-t-' + t.value">
+          <option :value="t.value" x-text="t.label"></option>
+        </template>
+      </select>
+    </div>
+
+    <div class="flex-1"></div>
+
+    <!-- Live Hardware Pill -->
+    <button type="button" @click="openConcurrencyModal()"
+      class="h-7 px-2.5 rounded-lg border text-xs font-mono inline-flex items-center gap-2 transition"
+      :class="{
+        'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20': warroom.assessment?.level === 'safe',
+        'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20': warroom.assessment?.level === 'warn',
+        'border-rose-500/50 bg-rose-500/20 text-rose-300 animate-pulse': warroom.assessment?.level === 'overload'
+      }"
+      title="点击拖动并发滑块并查看实时硬件余量">
+      <span x-text="`CPU ${warroom.hardware?.cpus || 2}C · RAM ${warroom.hardware?.ram_used_gb || 0}/${warroom.hardware?.ram_total_gb || 0}G`"></span>
+      <span class="px-1.5 py-0.2 rounded bg-slate-900/60 text-[10px]" x-text="`上限 ${warroom.limits?.max_running_projects || 4}题/${warroom.limits?.max_workers || 8}路`"></span>
+    </button>
+
+    <button type="button" @click="openCompModal()" class="h-7 px-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-300 hover:bg-amber-500/20 transition">🏆 赛事/平台</button>
+    <button type="button" @click="openCoopDrawer('browser')" class="h-7 px-2.5 rounded-lg border border-sky-500/40 bg-sky-500/10 text-xs text-sky-300 hover:bg-sky-500/20 transition">🌐 共享浏览器</button>
+    <button type="button" @click="openCoopDrawer('terminal')" class="h-7 px-2.5 rounded-lg border border-slate-700 bg-slate-800 text-xs text-slate-200 hover:bg-slate-700 transition">💻 共享终端</button>
+    <button type="button" @click="openNewProjectModal()" class="h-7 px-2.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs font-medium text-white transition">+ 新建题目</button>
+    <button type="button" @click="switchView('list')" class="h-7 px-2.5 rounded-lg border border-slate-700 bg-slate-800 text-xs text-slate-300 hover:bg-slate-700 transition">🗂️ 返回列表</button>
+  </header>
+
+  <!-- TOP FLAG BATTLE BAR -->
+  <template x-if="(warroom.flag_alerts || []).length > 0">
+    <div class="bg-gradient-to-r from-slate-900 via-emerald-950/40 to-slate-900 border-b border-emerald-500/30 px-4 py-2.5 shrink-0 max-h-48 overflow-y-auto">
+      <div class="flex items-center justify-between mb-2">
+        <div class="flex items-center gap-2 text-xs font-bold text-emerald-300">
+          <span>🚩 FLAG 战报横幅</span>
+          <span class="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[10px]"
+            x-show="(warroom.stats?.pending_confirm || 0) > 0"
+            x-text="`${warroom.stats.pending_confirm} 条待人工核验（AI 已自动暂停省 Token）`"></span>
+        </div>
+        <button type="button" @click="exportCompetitionAll(warroomFilterComp === 'all' ? warroom.active_competition_id : warroomFilterComp)"
+          class="text-[11px] text-emerald-300 hover:text-emerald-200 underline">📦 一键导出整场 WriteUp</button>
+      </div>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-2">
+        <template x-for="alert in warroom.flag_alerts" :key="'flag-' + alert.project_id">
+          <div class="rounded-xl border px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+            :class="{
+              'border-amber-400/70 bg-amber-500/10 shadow-lg shadow-amber-500/10': alert.flag_status === 'pending_confirm',
+              'border-rose-500/70 bg-rose-500/15 shadow-lg shadow-rose-500/15': alert.flag_status === 'submit_failed',
+              'border-emerald-500/50 bg-emerald-500/10': alert.flag_status === 'confirmed_correct' || alert.flag_status === 'auto_submitted'
+            }">
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="text-xs font-bold text-white cursor-pointer hover:underline" @click="openProject(alert.project_id)" x-text="alert.title"></span>
+                <span class="px-1.5 py-0.2 rounded border text-[9px] font-semibold uppercase" :class="trackBadgeClass(alert.track)" x-text="(alert.track || 'auto').toUpperCase()"></span>
+                <span class="px-1.5 py-0.2 rounded text-[10px] font-semibold"
+                  :class="{
+                    'bg-amber-400 text-slate-950': alert.flag_status === 'pending_confirm',
+                    'bg-rose-500 text-white': alert.flag_status === 'submit_failed',
+                    'bg-emerald-500 text-slate-950': alert.flag_status === 'confirmed_correct' || alert.flag_status === 'auto_submitted'
+                  }"
+                  x-text="alert.flag_status === 'confirmed_correct' ? '✅ 已AK' : (alert.flag_status === 'submit_failed' ? '⚠️ 自动提交失败·待手交' : '🔔 已出Flag·待确认')"></span>
+                <span x-show="alert.wp_status === 'generating'" class="px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-300 text-[10px] animate-pulse">✍️ AI撰写WP中...</span>
+                <span x-show="alert.wp_status === 'ready'" class="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[10px]">📄 WP就绪</span>
+              </div>
+              <div class="mt-1 flex items-center gap-2">
+                <code class="px-2 py-0.5 rounded bg-slate-950/90 border border-slate-700 text-emerald-300 font-mono text-xs break-all select-all" x-text="alert.flag || '（查看详情）'"></code>
+                <button type="button" @click="copyFlagValue(alert.flag)" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 shrink-0">📋 复制</button>
+              </div>
+              <p x-show="alert.submit_message" class="text-[10px] text-slate-300/80 mt-1 truncate" x-text="alert.submit_message"></p>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
+              <template x-if="alert.flag_status === 'pending_confirm' || alert.flag_status === 'submit_failed'">
+                <div class="flex items-center gap-1.5">
+                  <button type="button" @click="confirmFlagAction(alert.project_id, alert.flag)" :disabled="flagBusyId === alert.project_id"
+                    class="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold transition disabled:opacity-40">✅ Flag正确(写WP)</button>
+                  <button type="button" @click="openRejectFlagModal(alert)" :disabled="flagBusyId === alert.project_id"
+                    class="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition disabled:opacity-40">❌ Flag错误(重做)</button>
+                  <button type="button" x-show="activeCompetitionObj()?.compliance_mode === 'full_auto' && activeCompetitionObj()?.platform_type !== 'none'"
+                    @click="submitFlagToPlatform(alert.project_id, alert.flag)" :disabled="flagBusyId === alert.project_id"
+                    class="px-2 py-1.5 rounded-lg border border-sky-400/50 bg-sky-500/20 text-sky-200 text-xs hover:bg-sky-500/30">⚡ 提交平台</button>
+                </div>
+              </template>
+              <template x-if="alert.flag_status === 'confirmed_correct' || alert.flag_status === 'auto_submitted'">
+                <div class="flex items-center gap-1.5">
+                  <button type="button" @click="openWpModalForProject(alert.project_id, alert.title)"
+                    class="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium">📝 查看/下载 WP</button>
+                  <button type="button" @click="openRejectFlagModal(alert)"
+                    class="px-2 py-1.5 rounded-lg border border-slate-700 text-slate-400 hover:text-rose-300 text-xs">重开</button>
+                </div>
+              </template>
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
+  </template>
+
+  <!-- WAR ROOM MAIN BODY: LEFT GRID + RIGHT FEED -->
+  <div class="flex-1 flex overflow-hidden min-h-0">
+    <!-- Left Multi-Challenge Grid -->
+    <div class="flex-1 overflow-y-auto p-4">
+      <template x-if="filteredWarroomProjects().length === 0">
+        <div class="h-full flex flex-col items-center justify-center text-slate-500">
+          <div class="text-4xl mb-3">🎯</div>
+          <p class="text-sm font-medium text-slate-300">当前筛选下暂无赛题</p>
+          <p class="text-xs text-slate-500 mt-1">点击右上角「+ 新建题目」或到「🏆 赛事/平台」一键同步比赛题目</p>
+        </div>
+      </template>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-3.5">
+        <template x-for="card in filteredWarroomProjects()" :key="'wrcard-' + card.id">
+          <div class="rounded-2xl border bg-slate-900/90 p-4 flex flex-col gap-2.5 transition hover:border-slate-600"
+            :class="{
+              'border-emerald-500/50 shadow-md shadow-emerald-500/5': card.meta?.flag_status === 'confirmed_correct',
+              'border-amber-400/70 shadow-md shadow-amber-500/10': card.meta?.flag_status === 'pending_confirm' || card.meta?.flag_status === 'submit_failed',
+              'border-rose-500/70': card.need_human,
+              'border-sky-500/40': card.status === 'active' && !card.need_human && card.meta?.flag_status !== 'pending_confirm',
+              'border-slate-800': card.status !== 'active' && !card.need_human && card.meta?.flag_status === 'none'
+            }">
+            <!-- Top Row -->
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="h-2 w-2 rounded-full shrink-0"
+                    :class="card.status === 'active' ? 'bg-emerald-400 animate-pulse' : (card.status === 'completed' ? 'bg-sky-400' : 'bg-amber-500')"></span>
+                  <span class="text-[10px] font-mono text-slate-400" x-text="card.id"></span>
+                  <span class="px-1.5 py-0.2 rounded border text-[9px] font-semibold uppercase" :class="trackBadgeClass(card.meta?.track)" x-text="(card.meta?.track || 'auto').toUpperCase()"></span>
+                  <span x-show="card.meta?.priority === 'high'" class="px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300 text-[9px] font-bold">🔥高优</span>
+                  <span x-show="card.need_human" class="px-1.5 py-0.2 rounded bg-rose-600 text-white text-[9px] font-bold animate-pulse">🙋需人工</span>
+                </div>
+                <h3 @click="openProject(card.id)" class="mt-1 text-sm font-bold text-white hover:text-sky-300 cursor-pointer truncate" x-text="card.title"></h3>
+              </div>
+              <div class="text-right shrink-0">
+                <div class="text-[10px] font-mono text-slate-400" x-text="formatElapsed(card.elapsed_seconds)"></div>
+                <div class="text-[10px] text-slate-500 mt-0.5" x-text="`事实 ${card.fact_count} · 探索 ${card.working_intent_count}`"></div>
+              </div>
+            </div>
+
+            <!-- Dual-Layer Model Pill -->
+            <div class="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400 bg-slate-950/70 rounded-lg px-2.5 py-1 border border-slate-800">
+              <span class="truncate" x-text="`🧠 ${card.decision_model}  |  ⚡ ${card.exec_model}`"></span>
+              <span x-show="card.reason_worker" class="text-sky-400 shrink-0 animate-pulse">推理中</span>
+            </div>
+
+            <!-- Live Scrolling Last 3 Commands / Thoughts -->
+            <div class="rounded-xl bg-slate-950 border border-slate-800/90 p-2.5 space-y-1.5 min-h-[84px] font-mono text-[11px]">
+              <template x-if="!card.recent_events || card.recent_events.length === 0">
+                <div class="text-slate-600 text-[11px] py-3 text-center" x-text="card.status === 'active' ? '正在启动容器或等待首轮输出...' : '任务未运行'"></div>
+              </template>
+              <template x-for="(ev, idx) in (card.recent_events || [])" :key="card.id + '-ev-' + idx">
+                <div class="flex items-start gap-1.5 leading-snug">
+                  <span class="shrink-0 text-[10px] mt-0.5"
+                    :class="ev.kind === 'command' ? 'text-amber-400' : (ev.kind === 'thinking' ? 'text-violet-400' : 'text-emerald-400')"
+                    x-text="ev.kind === 'command' ? '$' : (ev.kind === 'thinking' ? '💭' : '▸')"></span>
+                  <span class="text-slate-300 break-all line-clamp-2" x-text="ev.body || ev.title"></span>
+                </div>
+              </template>
+            </div>
+
+            <!-- Card Footer Actions -->
+            <div class="flex items-center justify-between gap-1.5 pt-1">
+              <div class="flex items-center gap-1.5">
+                <button type="button" @click="openProject(card.id)" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200">🔍 图谱</button>
+                <button type="button" @click="openCoopDrawer('terminal', card.id)" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-sky-300">💻 终端</button>
+                <button type="button" @click="openWpModalForProject(card.id, card.title)" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-indigo-300">📝 WP</button>
+                <button type="button" x-show="card.meta?.platform_challenge_id && activeCompetitionObj()?.compliance_mode !== 'manual'"
+                  @click="startChallengeContainer(card.id)" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-amber-300" title="调用平台接口启动或续期靶机">🐳 开靶机</button>
+              </div>
+              <div class="flex items-center gap-1">
+                <button type="button" x-show="card.status !== 'completed'" @click="toggleProjectStopById(card.id, card.status).then(() => loadWarroom(true))"
+                  class="px-2 py-1 rounded-lg text-[11px] font-medium"
+                  :class="card.status === 'active' ? 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30' : 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'"
+                  x-text="card.status === 'active' ? '⏸ 暂停' : '▶ 启动'"></button>
+              </div>
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <!-- Right Sidebar: Human Requests + Cross-Challenge Live Stream -->
+    <aside class="w-80 xl:w-96 border-l border-slate-800 bg-slate-900/70 flex flex-col shrink-0 overflow-hidden">
+      <!-- Pinned Human Requests -->
+      <template x-if="(warroom.human_requests || []).length > 0">
+        <div class="p-3 border-b border-rose-500/30 bg-rose-950/30 space-y-2 shrink-0">
+          <div class="text-xs font-bold text-rose-300 flex items-center justify-between">
+            <span>🙋 AI 求助队列（已暂停）</span>
+            <span class="px-1.5 rounded bg-rose-600 text-white text-[10px]" x-text="warroom.human_requests.length"></span>
+          </div>
+          <template x-for="hr in warroom.human_requests" :key="'wr-hr-' + hr.project_id">
+            <div @click="openHumanModal(humanRequests.find(h => h.project_id === hr.project_id) || hr)"
+              class="rounded-xl border border-rose-500/40 bg-slate-900/90 p-2.5 cursor-pointer hover:border-rose-400 transition">
+              <div class="text-xs font-semibold text-rose-200 truncate" x-text="hr.title"></div>
+              <p class="text-[11px] text-slate-300 mt-1 line-clamp-2" x-text="hr.reason"></p>
+              <div class="text-[10px] text-amber-300 mt-1">点击立即回复并恢复解题 →</div>
+            </div>
+          </template>
+        </div>
+      </template>
+
+      <div class="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between shrink-0">
+        <span class="text-xs font-bold text-slate-300">⚡ 全场实时事件流</span>
+        <button type="button" @click="loadWarroom()" class="text-[11px] text-sky-400 hover:text-sky-300" x-text="warroomLoading ? '刷新中...' : '刷新'"></button>
+      </div>
+      <div class="flex-1 overflow-y-auto p-3 space-y-2">
+        <template x-if="!warroom.live_feed || warroom.live_feed.length === 0">
+          <div class="text-center text-xs text-slate-500 py-8">等待活跃 Worker 产生实时动态...</div>
+        </template>
+        <template x-for="(item, idx) in (warroom.live_feed || [])" :key="'feed-' + idx">
+          <div @click="openProject(item.project_id)" class="rounded-xl border border-slate-800 bg-slate-950/80 p-2.5 cursor-pointer hover:border-slate-700 transition">
+            <div class="flex items-center justify-between gap-1 text-[10px]">
+              <span class="font-semibold text-sky-300 truncate" x-text="item.title"></span>
+              <span class="font-mono text-slate-500 shrink-0" x-text="formatTime(item.ts)"></span>
+            </div>
+            <div class="text-[10px] text-amber-300/90 mt-0.5" x-text="item.event_title"></div>
+            <p class="text-[11px] font-mono text-slate-300 mt-1 break-all line-clamp-3" x-text="item.body"></p>
+          </div>
+        </template>
+      </div>
+    </aside>
+  </div>
+</div>
+
 <!-- ═══════════ GRAPH VIEW ═══════════ -->
 <template x-if="view === 'graph'">
 <div class="flex-1 flex flex-col overflow-hidden">
@@ -486,6 +799,15 @@
         <span>🙋 AI求助</span>
         <span class="px-1.5 rounded-full bg-rose-500 text-white text-[10px]" x-text="humanRequests.length"></span>
       </button>
+      <button type="button" @click="switchView('warroom')"
+        class="px-2.5 py-1 rounded-lg border border-slate-800 bg-slate-900 text-xs font-semibold text-amber-300 hover:bg-slate-800 transition flex items-center gap-1"
+        title="返回多题大屏观战台">📺 大屏</button>
+      <button type="button" @click="openCoopDrawer('browser')"
+        class="px-2 py-1 rounded-lg border border-sky-200 bg-sky-50/70 text-xs text-sky-700 hover:bg-sky-100 transition"
+        title="打开共享浏览器">🌐 浏览器</button>
+      <button type="button" @click="openCoopDrawer('terminal', selectedProjectId)"
+        class="px-2 py-1 rounded-lg border border-slate-300 bg-slate-100 text-xs text-slate-700 hover:bg-slate-200 transition"
+        title="直连本题 Worker 容器共享终端">💻 终端</button>
       <button type="button" @click="openSwitchModelModal()"
         class="px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50/60 text-xs text-indigo-700 hover:bg-indigo-100/70 transition flex items-center gap-1.5 max-w-80"
         title="点击可中途停下并切换本题的执行层或决策层模型">
@@ -1015,6 +1337,32 @@
       <input x-model="newProject.title" placeholder="项目名称" class="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-100 focus:border-brand-400 transition placeholder:text-slate-300">
       <textarea x-model="newProject.origin" placeholder="起点（Origin）— 初始信息、靶机地址或附件说明" rows="2" class="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-100 focus:border-brand-400 transition placeholder:text-slate-300"></textarea>
       <textarea x-model="newProject.goal" placeholder="目标（Goal）— 需要达成的目标（如获取 Flag）" rows="2" class="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-100 focus:border-brand-400 transition placeholder:text-slate-300"></textarea>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <div>
+          <label class="text-[10px] text-slate-400 block mb-1">归属赛事</label>
+          <select x-model="newProject.competition_id" class="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white">
+            <template x-for="c in (warroom.competitions || [])" :key="'np-c-' + c.id">
+              <option :value="c.id" x-text="c.name"></option>
+            </template>
+          </select>
+        </div>
+        <div>
+          <label class="text-[10px] text-slate-400 block mb-1">赛道题型（动态注入工具与策略）</label>
+          <select x-model="newProject.track" class="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white">
+            <template x-for="t in trackOptions" :key="'np-t-' + t.value">
+              <option :value="t.value" x-text="t.label"></option>
+            </template>
+          </select>
+        </div>
+        <div>
+          <label class="text-[10px] text-slate-400 block mb-1">调度优先级</label>
+          <select x-model="newProject.priority" class="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white">
+            <option value="high">🔥 高优（优先抢占并发槽）</option>
+            <option value="normal">普通（公平轮转）</option>
+            <option value="low">低优（有空槽再跑）</option>
+          </select>
+        </div>
+      </div>
       <label class="flex items-center gap-2 px-1 text-sm text-slate-600">
         <input type="checkbox" x-model="newProject.bootstrap" class="h-4 w-4 rounded border-slate-300 text-brand-500 focus:ring-brand-200">
         <span>启用引导直解尝试（Bootstrap）</span>
@@ -1703,6 +2051,334 @@
   </div>
 </div>
 
+<!-- ═══════════ CONCURRENCY SLIDERS & HARDWARE MODAL ═══════════ -->
+<div x-show="showConcurrencyModal" x-cloak class="fixed inset-0 z-[65] flex items-center justify-center overlay" @click.self="showConcurrencyModal = false">
+  <div class="bg-white rounded-2xl shadow-2xl w-full max-w-xl mx-4 p-6 border border-slate-200/80 space-y-5" @click.stop>
+    <div class="flex items-start justify-between gap-2">
+      <div>
+        <h3 class="text-base font-bold text-slate-800">⚙️ 动态并发配额与宿主机硬件评估</h3>
+        <p class="text-xs text-slate-500 mt-0.5">拖动滑块即刻热生效（无需重启调度器），迁移到 32GB 高配服务器时可直接拉满</p>
+      </div>
+      <button type="button" @click="applyRecommendedLimits()" class="px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50 text-xs font-medium text-emerald-700 hover:bg-emerald-100 shrink-0">一键本机推荐</button>
+    </div>
+
+    <!-- Real-time Hardware Gauge -->
+    <div class="rounded-xl border p-4 space-y-2.5"
+      :class="{
+        'border-emerald-200 bg-emerald-50/50': liveDraftAssessment().level === 'safe',
+        'border-amber-300 bg-amber-50/60': liveDraftAssessment().level === 'warn',
+        'border-rose-300 bg-rose-50/70': liveDraftAssessment().level === 'overload'
+      }">
+      <div class="flex items-center justify-between text-xs font-semibold">
+        <span :class="liveDraftAssessment().level === 'overload' ? 'text-rose-700' : (liveDraftAssessment().level === 'warn' ? 'text-amber-800' : 'text-emerald-800')"
+          x-text="liveDraftAssessment().label"></span>
+        <span class="font-mono text-slate-600" x-text="`宿主机 ${warroom.hardware?.cpus || 2}核 / 可用 ${warroom.hardware?.ram_avail_gb || 0}G / 共 ${warroom.hardware?.ram_total_gb || 0}G`"></span>
+      </div>
+      <div class="w-full h-2.5 rounded-full bg-slate-200/80 overflow-hidden">
+        <div class="h-full rounded-full transition-all duration-200"
+          :style="`width: ${liveDraftAssessment().ratio}%`"
+          :class="liveDraftAssessment().level === 'overload' ? 'bg-rose-500' : (liveDraftAssessment().level === 'warn' ? 'bg-amber-500' : 'bg-emerald-500')"></div>
+      </div>
+      <div class="text-[11px] text-slate-500 flex items-center justify-between">
+        <span x-text="`当前已运行 Cairn 题目容器：${warroom.hardware?.running_cairn_containers || 0} 个 · Load1m: ${warroom.hardware?.load_1m || 0}`"></span>
+        <span class="font-mono" x-text="`预估峰值内存 ${liveDraftAssessment().est} GB`"></span>
+      </div>
+    </div>
+
+    <!-- 3 Interactive Sliders -->
+    <div class="space-y-4">
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="font-semibold text-slate-700">1. 同时运行题目数（<code class="font-mono">max_running_projects</code>）</span>
+          <span class="font-mono font-bold text-brand-600" x-text="`${limitsDraft.max_running_projects} 题并行`"></span>
+        </div>
+        <input type="range" min="1" max="30" step="1" x-model.number="limitsDraft.max_running_projects" class="w-full accent-indigo-600">
+        <div class="flex justify-between text-[10px] text-slate-400"><span>1 题</span><span>6 题</span><span>15 题</span><span>30 题（32GB服务器）</span></div>
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="font-semibold text-slate-700">2. 单题最大并发 Worker（<code class="font-mono">max_project_workers</code>）</span>
+          <span class="font-mono font-bold text-violet-600" x-text="`${limitsDraft.max_project_workers} 路/题`"></span>
+        </div>
+        <input type="range" min="1" max="8" step="1" x-model.number="limitsDraft.max_project_workers" class="w-full accent-violet-600">
+        <div class="flex justify-between text-[10px] text-slate-400"><span>1（省算力）</span><span>2（抢血推荐）</span><span>4（重炮）</span><span>8（极限）</span></div>
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="font-semibold text-slate-700">3. 全局总并发 Worker 上限（<code class="font-mono">max_workers</code>）</span>
+          <span class="font-mono font-bold text-emerald-600" x-text="`${limitsDraft.max_workers} 路总并发`"></span>
+        </div>
+        <input type="range" min="1" max="64" step="1" x-model.number="limitsDraft.max_workers" class="w-full accent-emerald-600">
+        <div class="flex justify-between text-[10px] text-slate-400"><span>1</span><span>12</span><span>32</span><span>64 路并发</span></div>
+      </div>
+    </div>
+
+    <div class="flex justify-end gap-2 pt-2">
+      <button type="button" @click="showConcurrencyModal = false" class="px-4 py-2 text-sm text-slate-500 hover:bg-slate-50 rounded-xl">取消</button>
+      <button type="button" @click="saveRuntimeLimits()" :disabled="savingLimits"
+        class="px-5 py-2 text-sm bg-brand-600 text-white rounded-xl font-semibold hover:bg-brand-700 transition disabled:opacity-40 shadow-sm"
+        x-text="savingLimits ? '生效中...' : '保存并立即热生效'"></button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════ COMPETITION & PLATFORM AUTOMATION MODAL ═══════════ -->
+<div x-show="showCompModal" x-cloak class="fixed inset-0 z-[65] flex items-center justify-center overlay" @click.self="showCompModal = false">
+  <div class="bg-white rounded-2xl shadow-2xl w-full max-w-3xl mx-4 max-h-[92vh] overflow-y-auto p-6 border border-slate-200/80 space-y-5" @click.stop>
+    <div class="flex items-start justify-between gap-2">
+      <div>
+        <h3 class="text-base font-bold text-slate-800">🏆 赛事管理 · 合规自动化开关 · WriteUp 模板</h3>
+        <p class="text-xs text-slate-500 mt-0.5">支持按赛事隔离 Flag 规则与 WP 模板；纯手动模式下物理零触碰比赛平台，合规安全</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button type="button" @click="resetCompetitionForm()" class="px-2.5 py-1 rounded-lg border border-brand-200 text-xs text-brand-700 hover:bg-brand-50">+ 新建赛事</button>
+        <button type="button" @click="showCompModal = false" class="text-slate-400 hover:text-slate-600 text-lg px-1">&times;</button>
+      </div>
+    </div>
+
+    <!-- Competition Pills -->
+    <div class="flex flex-wrap gap-2">
+      <template x-for="c in (warroom.competitions || [])" :key="'cm-' + c.id">
+        <div class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs cursor-pointer transition"
+          :class="compForm.id === c.id ? 'border-brand-500 bg-brand-50 text-brand-800 font-semibold' : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'"
+          @click="editCompetition(c)">
+          <span x-text="c.name"></span>
+          <span class="text-[10px]" x-text="c.compliance_mode === 'full_auto' ? '🚀全自动' : (c.compliance_mode === 'semi_auto' ? '⚡半自动' : '🔒纯手动')"></span>
+          <button type="button" x-show="c.id !== 'default_ctf'" @click.stop="deleteCompetitionById(c.id)" class="text-slate-400 hover:text-rose-600 ml-1">&times;</button>
+        </div>
+      </template>
+    </div>
+
+    <!-- Edit Form -->
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div>
+        <label class="text-[11px] font-medium text-slate-500 block mb-1">赛事名称</label>
+        <input x-model="compForm.name" placeholder="例如：CISCN 2026 / 强网杯" class="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm">
+      </div>
+      <div>
+        <label class="text-[11px] font-medium text-slate-500 block mb-1">Flag 正则表达式</label>
+        <input x-model="compForm.flag_regex" class="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs font-mono">
+      </div>
+    </div>
+
+    <!-- 3-Tier Compliance Switch -->
+    <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
+      <div class="text-xs font-bold text-slate-700">🛡️ 竞赛平台自动化合规档位（三档硬隔离）</div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <button type="button" @click="compForm.compliance_mode = 'manual'"
+          class="p-2.5 rounded-xl border text-left transition"
+          :class="compForm.compliance_mode === 'manual' ? 'border-emerald-500 bg-emerald-50 ring-2 ring-emerald-100' : 'border-slate-200 bg-white hover:bg-slate-50'">
+          <div class="text-xs font-bold text-slate-800">🔒 纯手动安全模式</div>
+          <div class="text-[10px] text-slate-500 mt-0.5">硬性阻断一切平台请求，只靠大屏复制提交（禁自动化比赛必选）</div>
+        </button>
+        <button type="button" @click="compForm.compliance_mode = 'semi_auto'"
+          class="p-2.5 rounded-xl border text-left transition"
+          :class="compForm.compliance_mode === 'semi_auto' ? 'border-amber-500 bg-amber-50 ring-2 ring-amber-100' : 'border-slate-200 bg-white hover:bg-slate-50'">
+          <div class="text-xs font-bold text-slate-800">⚡ 半自动模式</div>
+          <div class="text-[10px] text-slate-500 mt-0.5">允许自动拉题、下附件、开靶机；禁止自动交 Flag</div>
+        </button>
+        <button type="button" @click="compForm.compliance_mode = 'full_auto'"
+          class="p-2.5 rounded-xl border text-left transition"
+          :class="compForm.compliance_mode === 'full_auto' ? 'border-indigo-500 bg-indigo-50 ring-2 ring-indigo-100' : 'border-slate-200 bg-white hover:bg-slate-50'">
+          <div class="text-xs font-bold text-slate-800">🚀 全自动模式</div>
+          <div class="text-[10px] text-slate-500 mt-0.5">全自动拉题/开靶机/交 Flag，遇验证码或失败自动暂停转大屏</div>
+        </button>
+      </div>
+    </div>
+
+    <!-- Platform Adapter Config -->
+    <div x-show="compForm.compliance_mode !== 'manual'" class="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3">
+      <div class="flex items-center justify-between flex-wrap gap-2">
+        <span class="text-xs font-bold text-indigo-900">🔌 竞赛平台对接适配器</span>
+        <select x-model="compForm.platform_type" class="px-2.5 py-1.5 border border-indigo-200 rounded-lg text-xs bg-white font-medium">
+          <option value="none">不绑定平台</option>
+          <option value="cdp_browser">🌐 共享浏览器 CDP 通用模式（人工登录，适配任意魔改平台！）</option>
+          <option value="ctfd">CTFd 标准 API</option>
+          <option value="gzctf">GZCTF 平台 API</option>
+        </select>
+      </div>
+
+      <template x-if="compForm.platform_type === 'ctfd' || compForm.platform_type === 'gzctf'">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label class="text-[10px] text-slate-500 block mb-1">平台地址 URL</label>
+            <input x-model="compForm.platform_config.url" placeholder="https://ctf.example.com" class="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-mono bg-white">
+          </div>
+          <div x-show="compForm.platform_type === 'ctfd'">
+            <label class="text-[10px] text-slate-500 block mb-1">API Token <span x-show="compForm.platform_config.token_masked" class="text-emerald-600" x-text="`(${compForm.platform_config.token_masked})`"></span></label>
+            <input type="password" x-model="compForm.platform_config.token" placeholder="ctfd_..." class="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-mono bg-white">
+          </div>
+          <div x-show="compForm.platform_type === 'gzctf'">
+            <label class="text-[10px] text-slate-500 block mb-1">比赛 Game ID</label>
+            <input x-model="compForm.platform_config.game_id" placeholder="例如：1" class="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-mono bg-white">
+          </div>
+          <div class="sm:col-span-2">
+            <label class="text-[10px] text-slate-500 block mb-1">Cookie（可选/GZCTF必填）<span x-show="compForm.platform_config.cookie_masked" class="text-emerald-600" x-text="`(${compForm.platform_config.cookie_masked})`"></span></label>
+            <input type="password" x-model="compForm.platform_config.cookie" placeholder="session=..." class="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-mono bg-white">
+          </div>
+        </div>
+      </template>
+
+      <template x-if="compForm.platform_type === 'cdp_browser'">
+        <div class="space-y-2 text-xs text-indigo-900">
+          <p class="leading-relaxed">① 点击右上角「🌐 共享浏览器」打开内置 Chromium 并手工登录比赛平台；② 进入赛题列表页后点下方「🔍 嗅探当前浏览器页接口」，系统将自动抓包并复用你的真实登录态拉题和交 Flag！</p>
+          <div class="flex gap-2">
+            <input x-model="compForm.platform_config.url" placeholder="可选：目标平台赛题页 URL（留空则直接嗅探当前标签页）" class="flex-1 px-2.5 py-1.5 border border-indigo-200 rounded-lg text-xs font-mono bg-white">
+            <button type="button" @click="openCoopDrawer('browser')" class="px-3 py-1.5 rounded-lg border border-sky-300 bg-white text-sky-700 hover:bg-sky-50 shrink-0">打开共享浏览器</button>
+            <button type="button" @click="runPlatformSniff()" :disabled="sniffingPlatform"
+              class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40 shrink-0"
+              x-text="sniffingPlatform ? '嗅探分析中...' : '🔍 嗅探当前页接口'"></button>
+          </div>
+          <template x-if="sniffResult || compForm.platform_config.discovered">
+            <pre class="p-2.5 rounded-lg bg-slate-900 text-emerald-300 font-mono text-[10px] max-h-36 overflow-auto" x-text="JSON.stringify(sniffResult?.discovered || compForm.platform_config.discovered, null, 2)"></pre>
+          </template>
+        </div>
+      </template>
+
+      <div x-show="compForm.platform_type !== 'none'" class="flex items-center justify-between pt-2 border-t border-indigo-200/70 flex-wrap gap-2">
+        <label class="inline-flex items-center gap-2 text-xs text-slate-700">
+          <input type="checkbox" x-model="syncAutoStart" class="rounded border-slate-300 text-indigo-600">
+          <span>拉取新题目后自动立即开跑（不勾选则先建为暂停状态，方便挑题启动）</span>
+        </label>
+        <button type="button" @click="runPlatformSync()" :disabled="syncingPlatform"
+          class="px-3.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-40"
+          x-text="syncingPlatform ? '拉取中...' : '📥 一键拉取未解题'"></button>
+      </div>
+    </div>
+
+    <!-- Custom Markdown WriteUp Template -->
+    <div class="space-y-1.5">
+      <div class="flex items-center justify-between">
+        <label class="text-xs font-bold text-slate-700">📝 赛事专属 WriteUp Markdown 模板（确认 Flag 正确后 AI 自动按此模板撰写）</label>
+        <span class="text-[10px] font-mono text-slate-400">可用占位符：{title} {competition} {track} {flag} {origin} {goal}</span>
+      </div>
+      <textarea x-model="compForm.wp_template" rows="7" class="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs font-mono leading-relaxed focus:outline-none focus:ring-2 focus:ring-brand-100"></textarea>
+    </div>
+
+    <div class="flex items-center justify-between pt-2 border-t border-slate-100">
+      <button type="button" x-show="compForm.id" @click="exportCompetitionAll(compForm.id)"
+        class="px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-xs font-semibold text-emerald-700 hover:bg-emerald-100">📦 整场打包导出 WP+时间线</button>
+      <div class="flex gap-2 ml-auto">
+        <button type="button" @click="showCompModal = false" class="px-4 py-2 text-sm text-slate-500 hover:bg-slate-50 rounded-xl">关闭</button>
+        <button type="button" @click="saveCompetition()" :disabled="savingComp || !compForm.name"
+          class="px-5 py-2 text-sm bg-brand-600 text-white rounded-xl font-semibold hover:bg-brand-700 disabled:opacity-40 shadow-sm"
+          x-text="savingComp ? '保存中...' : '保存赛事配置'"></button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════ REJECT FLAG FEEDBACK MODAL ═══════════ -->
+<div x-show="showRejectFlagModal" x-cloak class="fixed inset-0 z-[75] flex items-center justify-center overlay" @click.self="showRejectFlagModal = false">
+  <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md mx-4 p-6 border border-rose-200 space-y-4" @click.stop>
+    <div>
+      <h3 class="text-base font-bold text-rose-700">❌ 反馈 Flag 错误并继续解题</h3>
+      <p class="text-xs text-slate-500 mt-0.5" x-text="`题目：${rejectFlagForm.title}`"></p>
+    </div>
+    <div class="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-mono text-rose-800 break-all" x-text="`待驳回 Flag：${rejectFlagForm.flag || '无'}`"></div>
+    <div>
+      <label class="text-xs font-medium text-slate-600 block mb-1">可选补充提示给 AI（例如平台提示格式不对、像是假 flag 等）</label>
+      <textarea x-model="rejectFlagForm.note" rows="3" placeholder="留空也可以，系统会自动告知 AI 排除该假 Flag 并恢复解题" class="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm"></textarea>
+    </div>
+    <div class="flex justify-end gap-2">
+      <button type="button" @click="showRejectFlagModal = false" class="px-4 py-2 text-sm text-slate-500 hover:bg-slate-50 rounded-xl">取消</button>
+      <button type="button" @click="submitRejectFlag()" :disabled="!!flagBusyId"
+        class="px-5 py-2 text-sm bg-rose-600 text-white rounded-xl font-semibold hover:bg-rose-700 disabled:opacity-40">确认驳回并唤醒 AI</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════ AI WRITEUP PREVIEW MODAL ═══════════ -->
+<div x-show="showWpModal" x-cloak class="fixed inset-0 z-[70] flex items-center justify-center overlay" @click.self="showWpModal = false">
+  <div class="bg-white rounded-2xl shadow-2xl w-full max-w-4xl mx-4 max-h-[90vh] flex flex-col border border-slate-200 overflow-hidden" @click.stop>
+    <div class="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50">
+      <div class="min-w-0">
+        <h3 class="text-sm font-bold text-slate-800 truncate" x-text="`📝 ${wpModalTitle} — WriteUp`"></h3>
+        <span class="text-[11px] text-slate-500" x-text="wpModalStatus === 'generating' ? '✍️ 决策层 AI 正在按赛事模板撰写...' : (wpModalStatus === 'ready' ? '✅ 已由 AI 按模板生成' : '即时结构化草稿（可点右侧按钮让 AI 润色）')"></span>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button type="button" @click="regenerateAiWp(wpModalProjectId)" :disabled="wpModalStatus === 'generating'"
+          class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-40"
+          x-text="wpModalStatus === 'generating' ? '撰写中...' : '✨ AI 按模板重写'"></button>
+        <button type="button" @click="copyText(wpModalMarkdown).then(() => showToast('已复制 Markdown'))"
+          class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-700 hover:bg-slate-50">复制</button>
+        <a :href="`/ciscn/projects/${encodeURIComponent(wpModalProjectId)}/wp?download=true`"
+          class="px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-xs text-emerald-700 hover:bg-emerald-100">下载 .md</a>
+        <button type="button" @click="showWpModal = false" class="px-2 py-1 text-slate-400 hover:text-slate-600 text-lg">&times;</button>
+      </div>
+    </div>
+    <pre class="flex-1 overflow-auto p-5 text-xs font-mono text-slate-800 bg-white whitespace-pre-wrap leading-relaxed" x-text="wpModalMarkdown"></pre>
+  </div>
+</div>
+
+<!-- ═══════════ EMBEDDED CO-OP SLIDE-OVER DRAWER (SHARED BROWSER + XTERM TERMINAL) ═══════════ -->
+<div x-show="coopDrawerOpen" x-cloak class="fixed inset-y-0 right-0 z-50 flex flex-col bg-slate-950 text-slate-100 border-l border-slate-700 shadow-2xl w-[720px] max-w-[94vw]">
+  <!-- Drawer Header -->
+  <div class="px-3.5 py-2.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+    <div class="flex items-center gap-1.5">
+      <button type="button" @click="openCoopDrawer('browser')"
+        class="px-3 py-1.5 rounded-lg text-xs font-semibold transition"
+        :class="coopTab === 'browser' ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-400 hover:text-white'">🌐 人机共享浏览器</button>
+      <button type="button" @click="openCoopDrawer('terminal')"
+        class="px-3 py-1.5 rounded-lg text-xs font-semibold transition"
+        :class="coopTab === 'terminal' ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-slate-400 hover:text-white'">💻 共享终端 (PTY)</button>
+    </div>
+    <button type="button" @click="closeCoopDrawer()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300">收起 ✕</button>
+  </div>
+
+  <!-- Tab 1: Shared Browser (noVNC + CDP 9222) -->
+  <div x-show="coopTab === 'browser'" class="flex-1 flex flex-col min-h-0">
+    <div class="px-3 py-2 bg-slate-900/80 border-b border-slate-800 flex flex-wrap items-center gap-1.5 shrink-0">
+      <span class="h-2 w-2 rounded-full" :class="warroom.browser?.running ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'"></span>
+      <input x-model="browserUrlInput" @keydown.enter.prevent="navigateSharedBrowser()" placeholder="输入网址（如竞赛平台登录页 / 靶机 URL）后回车跳转..."
+        class="flex-1 min-w-[200px] px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500">
+      <button type="button" @click="navigateSharedBrowser()" class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs text-white">前往</button>
+      <button type="button" @click="controlSharedBrowser(warroom.browser?.running ? 'restart' : 'start')" :disabled="browserBusy"
+        class="px-2.5 py-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-xs hover:bg-emerald-500/25 disabled:opacity-40"
+        x-text="browserBusy ? '启动中...' : (warroom.browser?.running ? '重启' : '启动浏览器')"></button>
+      <button type="button" @click="browserIframeKey += 1" class="px-2 py-1 rounded-lg bg-slate-800 text-xs text-slate-300 hover:bg-slate-700" title="刷新画面">刷新</button>
+      <button type="button" @click="openCompModal()" class="px-2 py-1 rounded-lg bg-indigo-600/80 hover:bg-indigo-500 text-xs text-white" title="嗅探当前已登录页面接口">🔍 嗅探本页</button>
+    </div>
+    <div class="px-3 py-1 bg-slate-950 border-b border-slate-800 text-[10px] text-slate-400 flex items-center justify-between shrink-0">
+      <span>人机同源会话：你在此登录赛题平台或过验证码，AI 通过 <code class="text-sky-400">CDP 127.0.0.1:9222</code> 直接复用同一浏览器与 Cookie</span>
+      <span class="font-mono text-slate-500" x-text="`${(warroom.browser?.tabs || []).length} 标签页`"></span>
+    </div>
+    <div class="flex-1 relative bg-black min-h-0">
+      <template x-if="!warroom.browser?.running">
+        <div class="absolute inset-0 flex flex-col items-center justify-center gap-3 text-slate-400 p-6 text-center">
+          <div class="text-4xl">🌐</div>
+          <p class="text-sm text-slate-200 font-medium">共享浏览器尚未运行</p>
+          <p class="text-xs text-slate-400 max-w-sm">点击下方启动内置 Chromium（Xvfb + noVNC + CDP 9222），即可在侧栏直接操作网页并与 AI 实时共享登录态。</p>
+          <button type="button" @click="controlSharedBrowser('start')" :disabled="browserBusy"
+            class="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold">立即启动共享浏览器</button>
+        </div>
+      </template>
+      <template x-if="warroom.browser?.running">
+        <iframe :key="browserIframeKey" :src="sharedBrowserIframeUrl()" class="w-full h-full border-0 bg-black" allow="clipboard-read; clipboard-write"></iframe>
+      </template>
+    </div>
+  </div>
+
+  <!-- Tab 2: Shared Web Terminal (xterm.js + WebSocket PTY) -->
+  <div x-show="coopTab === 'terminal'" class="flex-1 flex flex-col min-h-0">
+    <div class="px-3 py-2 bg-slate-900/80 border-b border-slate-800 flex items-center gap-2 shrink-0">
+      <span class="h-2 w-2 rounded-full"
+        :class="terminalStatus === 'connected' ? 'bg-emerald-400' : (terminalStatus === 'connecting' ? 'bg-amber-400 animate-pulse' : 'bg-rose-400')"></span>
+      <select x-model="terminalTarget" @change="connectWebTerminal()" class="flex-1 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-slate-200">
+        <option value="host">🖥️ Kali 宿主机终端 (/bin/bash)</option>
+        <template x-for="p in projects" :key="'term-p-' + p.id">
+          <option :value="p.id" x-text="`🐳 题目容器：${p.title} (${p.id}) — /home/kali/workspace`"></option>
+        </template>
+      </select>
+      <button type="button" @click="connectWebTerminal()" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs text-white">重连</button>
+      <button type="button" @click="_xterm?.clear()" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300">清屏</button>
+    </div>
+    <div id="coop-xterm-container" class="flex-1 bg-[#0b1120] p-1.5 overflow-hidden min-h-0"></div>
+  </div>
+</div>
+
 <!-- Toast -->
 <div x-show="toast.show" x-cloak
   x-transition:enter="transition ease-out duration-300"
@@ -1711,7 +2387,7 @@
   x-transition:leave="transition ease-in duration-200"
   x-transition:leave-start="opacity-100"
   x-transition:leave-end="opacity-0 translate-y-2"
-  class="fixed bottom-6 right-6 z-50 px-4 py-2.5 rounded-xl shadow-lg text-sm font-medium"
+  class="fixed bottom-6 right-6 z-[90] px-4 py-2.5 rounded-xl shadow-lg text-sm font-medium"
   :class="toast.type === 'error' ? 'bg-red-500 text-white' : 'bg-slate-800 text-white'">
   <span x-text="toast.message"></span>
 </div>
@@ -1719,6 +2395,7 @@
 <script>
 function cairnApp() {
   return {
+    ...(window.workbenchMixin ? window.workbenchMixin() : {}),
     view: 'list',
     projects: [],
     project: null,
@@ -1748,7 +2425,7 @@ function cairnApp() {
     exportProjectId: '',
     showDeleteModal: false,
 
-    newProject: { title: '', origin: '', goal: '', bootstrap: true, hints: [{ content: '' }], provider_id: '', model: '', thinking: 'auto' },
+    newProject: { title: '', origin: '', goal: '', bootstrap: true, hints: [{ content: '' }], provider_id: '', model: '', thinking: 'auto', competition_id: 'default_ctf', track: 'auto', priority: 'normal' },
     intentForm: { description: '' },
     concludeForm: { description: '', intentId: '' },
     completeForm: { description: '' },
@@ -1820,18 +2497,26 @@ function cairnApp() {
       window.addEventListener('pointermove', this._panelResizeMove);
       window.addEventListener('pointerup', this._panelResizeStop);
       this.loadLocalPrefs();
-      await this.loadProjects();
-      await this.loadSettings();
-      await this.loadDispatcherStatus();
-      await this.loadAiProviders();
-      await this.loadHumanRequests();
-      this.startPolling();
       window.addEventListener('hashchange', () => this.handleRoute());
       this.handleRoute();
+      await Promise.all([
+        this.loadProjects(),
+        this.loadSettings(),
+        this.loadDispatcherStatus(),
+        this.loadAiProviders(),
+        this.loadHumanRequests(),
+        this.loadWarroom(true),
+      ]);
+      this.startPolling();
     },
 
     handleRoute() {
       const hash = location.hash || '#/';
+      if (hash === '#/warroom') {
+        this.view = 'warroom';
+        this.loadWarroom(true);
+        return;
+      }
       const m = hash.match(/^#\/projects\/(.+)$/);
       if (m) {
         const id = m[1];
@@ -2830,17 +3515,20 @@ function cairnApp() {
     startPolling() {
       this.pollTimer = setInterval(async () => {
         if (!this.polling) return;
-        await this.loadDispatcherStatus();
         await this.loadHumanRequests();
-        if (this.selectedProjectId && this.view === 'graph') {
+        if (this.view === 'warroom') {
+          await this.loadWarroom(true);
+        } else if (this.selectedProjectId && this.view === 'graph') {
+          await this.loadDispatcherStatus();
           await this.loadProject(this.selectedProjectId);
           this.updateGraph();
           if (this.sideTab === 'live') await this.loadLiveLogs(this.selectedProjectId, true);
           if (this.sideTab === 'wp' && this.wpSubTab === 'exp') await this.loadWorkspaceFiles(this.selectedProjectId, true);
         } else {
           await this.loadProjects();
+          await this.loadWarroom(true);
         }
-      }, 5000);
+      }, 4000);
     },
 
     buildElements() {
@@ -3981,7 +4669,15 @@ function cairnApp() {
         const chosenProviderId = this.newProject.provider_id;
         const chosenModel = (this.newProject.model || '').trim();
         const chosenThinking = this.newProject.thinking || 'auto';
+        const chosenCompId = this.newProject.competition_id || this.warroom.active_competition_id || 'default_ctf';
+        const chosenTrack = this.newProject.track || 'auto';
+        const chosenPriority = this.newProject.priority || 'normal';
         const data = await this.api('POST', '/projects', body);
+        await this.api('PUT', `/ciscn/projects/${encodeURIComponent(data.project.id)}/meta`, {
+          competition_id: chosenCompId,
+          track: chosenTrack,
+          priority: chosenPriority,
+        });
         if (chosenProviderId && chosenModel) {
           await this.api('PUT', `/ciscn/projects/${encodeURIComponent(data.project.id)}/model`, {
             provider_id: chosenProviderId,
@@ -3999,6 +4695,9 @@ function cairnApp() {
           provider_id: this.defaultProviderId || (this.aiProviders[0]?.id || ''),
           model: this.defaultModelName || (this.modelsForProvider(this.defaultProviderId)[0] || ''),
           thinking: 'auto',
+          competition_id: chosenCompId,
+          track: 'auto',
+          priority: 'normal',
         };
         if (queuedFiles.length > 0) {
           await this.uploadFilesToProject(data.project.id, queuedFiles);
@@ -4376,6 +5075,7 @@ function cairnApp() {
           ? this.defaultModelName
           : (list[0] || this.defaultModelName || '');
       }
+      this.newProject.competition_id = this.warroomFilterComp !== 'all' ? this.warroomFilterComp : (this.warroom.active_competition_id || 'default_ctf');
       this.triageResult = null;
       this.showNewProject = true;
     },
@@ -4593,6 +5293,12 @@ function cairnApp() {
           attachment_names: attachmentNames,
         });
         this.triageResult = res;
+        if (res.track) {
+          const tl = String(res.track).toLowerCase();
+          if (['web', 'pwn', 'crypto', 'reverse', 'misc', 'ai'].includes(tl)) {
+            this.newProject.track = tl;
+          }
+        }
         if (res.recommended_thinking) {
           this.newProject.thinking = res.recommended_thinking;
         }

@@ -1,0 +1,5 @@
+## 赛道特化指引：Pwn 题型（二进制分析与服务交互）
+- 首步对 `/home/kali/workspace/attachments/` 中的二进制文件一次性执行 `file`、`checksec`、`readelf -l`、`seccomp-tools dump` 与关键函数反汇编（`objdump`/`r2`），快速确认架构、保护机制（RELRO/Canary/NX/PIE）与系统调用限制。
+- 预装工具：`pwntools`、`gdb`（带 `gef`）、`ROPgadget`、`ropper`、`one_gadget`、`patchelf`、`LibcSearcher`、`capstone`、`keystone`、`unicorn`、`gcc`/`nasm`。
+- 若附带 `libc.so.6` 与 `ld`，先用 `patchelf` 在本地配置一致的运行环境并本地跑通 `solve.py`，再切换至题目指定的 `remote(host, port)` 验证获取真实 Flag。
+- 全程使用非交互式脚本或超时受控的 `gdb -batch`，严禁挂起等待交互终端。

@@ -11,8 +11,10 @@ from cairn.dispatcher.runtime.cancellation import TaskCancellation
 from cairn.dispatcher.runtime.containers import ContainerManager
 from cairn.dispatcher.runtime.heartbeat import HeartbeatLease
 from cairn.dispatcher.tasks.common import (
+    append_project_runtime_rules,
     best_effort_release,
     cancel_reason,
+    check_worker_health_cached,
     did_timeout,
     project_allows_conclude_fallback,
     preview,
@@ -55,7 +57,7 @@ def run_explore_task(
                 worker.name,
                 healthcheck_timeout,
             )
-            health = driver.check_health(worker, timeout=healthcheck_timeout)
+            health = check_worker_health_cached(driver, worker, timeout=healthcheck_timeout)
             if cancellation.is_cancelled:
                 LOG.info(
                     "explore cancelled during healthcheck project=%s intent=%s worker=%s reason=%s",
@@ -88,18 +90,21 @@ def run_explore_task(
                 best_effort_release(client, project.project.id, intent.id, worker.name)
                 return "unhealthy"
 
-        prompt = render_prompt(
-            load_prompt(config.runtime.prompt_group, "explore.md"),
-            {
-                "graph_yaml": write_graph_snapshot_reference(
-                    container_manager,
-                    container_name,
-                    export_yaml.strip(),
-                    phase="explore_execute",
-                ),
-                "intent_id": intent.id,
-                "intent_description": intent.description,
-            },
+        prompt = append_project_runtime_rules(
+            project.project.id,
+            render_prompt(
+                load_prompt(config.runtime.prompt_group, "explore.md"),
+                {
+                    "graph_yaml": write_graph_snapshot_reference(
+                        container_manager,
+                        container_name,
+                        export_yaml.strip(),
+                        phase="explore_execute",
+                    ),
+                    "intent_id": intent.id,
+                    "intent_description": intent.description,
+                },
+            ),
         )
 
         session = driver.prepare_session()

@@ -1,0 +1,198 @@
+from __future__ import annotations
+
+import json
+from concurrent.futures import Future
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from cairn.dispatcher.config import WorkerConfig
+from cairn.dispatcher.models import RunningTask
+from cairn.dispatcher.runtime.cancellation import TaskCancellation
+from cairn.dispatcher.scheduler.loop import DispatcherLoop
+from cairn.dispatcher.workers.adapters.pi import PiDriver
+from cairn.server.app import app
+from cairn.server.models import ProjectSummary
+
+from conftest import make_config
+
+
+def _summary(project_id: str, status: str = "active") -> ProjectSummary:
+    return ProjectSummary(
+        id=project_id,
+        title=project_id,
+        status=status,
+        bootstrap_enabled=True,
+        created_at="2026-01-01T00:00:00Z",
+        fact_count=2,
+        intent_count=0,
+        working_intent_count=0,
+        unclaimed_intent_count=0,
+        hint_count=0,
+    )
+
+
+def test_pi_driver_isolates_agent_dir_by_model() -> None:
+    base_env = {
+        "PI_BASE_URL": "https://api.example.com/v1",
+        "PI_API_KEY": "secret",
+        "PI_PROVIDER_API": "openai-completions",
+    }
+    w_exec = WorkerConfig.model_validate(
+        {
+            "name": "pi_primary",
+            "type": "pi",
+            "task_types": ["explore"],
+            "max_running": 4,
+            "priority": 0,
+            "env": {**base_env, "PI_MODEL": "kimi-k3.2-flash"},
+        }
+    )
+    w_reason = w_exec.model_copy(update={"env": {**w_exec.env, "PI_MODEL": "claude-opus-4-6"}})
+
+    dir_exec = PiDriver._agent_dir(w_exec)
+    dir_reason = PiDriver._agent_dir(w_reason)
+    assert dir_exec != dir_reason
+    assert dir_exec == PiDriver._agent_dir(w_exec)
+
+
+def test_fair_share_scheduler_guarantees_first_slot_and_respects_priority(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("CAIRN_CISCN_ROOT", str(tmp_path))
+    cfg_dir = tmp_path / "configs"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "runtime_limits.json").write_text(
+        json.dumps({"max_workers": 4, "max_running_projects": 4, "max_project_workers": 2}),
+        encoding="utf-8",
+    )
+    (cfg_dir / "project_meta.json").write_text(
+        json.dumps(
+            {
+                "p1": {"priority": "low"},
+                "p2": {"priority": "normal"},
+                "p3": {"priority": "high"},
+                "p4": {"priority": "normal"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loop = DispatcherLoop.__new__(DispatcherLoop)
+    loop.config = make_config()
+    loop.futures = {}
+    loop.runtime_project_ids = set()
+    loop.reason_checkpoints = {}
+    loop.cleanup_futures = {}
+    loop._cleanup_pending = set()
+    loop._inactive_cleanup_done = {}
+    loop.worker_unhealthy_until = {}
+    loop.worker_rejected_until = {}
+    loop._log_state = {}
+    loop.project_cursor = 0
+
+    dispatched: list[str] = []
+
+    def fake_dispatch(summary: ProjectSummary) -> bool:
+        dispatched.append(summary.id)
+        f: Future[str] = Future()
+        loop.futures[f] = RunningTask(summary.id, "explore", "w", TaskCancellation())
+        loop.runtime_project_ids.add(summary.id)
+        return True
+
+    loop._try_dispatch_project = fake_dispatch  # type: ignore[method-assign]
+
+    summaries = [_summary("p1"), _summary("p2"), _summary("p3"), _summary("p4")]
+    loop._dispatch_available(summaries)
+
+    # All 4 projects got 1 fair-share slot (no starvation!) and high-priority p3 went first!
+    assert dispatched[0] == "p3"
+    assert set(dispatched) == {"p1", "p2", "p3", "p4"}
+    assert len(dispatched) == 4
+
+
+def test_workbench_limits_compliance_flag_loop_and_warroom(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("CAIRN_CISCN_ROOT", str(tmp_path))
+    monkeypatch.setattr("cairn.server.db._db_path", None)
+    monkeypatch.setattr("cairn.server.db.DEFAULT_DB", tmp_path / "cairn.db")
+
+    with TestClient(app) as client:
+        # 1. Dynamic runtime limits & hardware estimation
+        r = client.put(
+            "/ciscn/runtime/limits",
+            json={"max_running_projects": 6, "max_project_workers": 3, "max_workers": 12},
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["limits"] == {"max_running_projects": 6, "max_project_workers": 3, "max_workers": 12}
+        assert body["assessment"]["level"] in ("safe", "warn", "overload")
+
+        # 2. Create competition in manual mode -> compliance guard must return 403 on sync/submit
+        comp = client.post(
+            "/ciscn/competitions",
+            json={
+                "name": "CISCN-Test",
+                "flag_regex": r"CISCN\{[^}\r\n]{3,60}\}",
+                "compliance_mode": "manual",
+                "platform_type": "ctfd",
+                "platform_config": {"url": "http://127.0.0.1:9999"},
+                "wp_template": "# CustomWP {title}\nFlag: {flag}\n",
+            },
+        ).json()
+        cid = comp["id"]
+        assert client.post(f"/ciscn/competitions/{cid}/platform/sync").status_code == 403
+
+        # 3. Create project, assign competition & track
+        proj = client.post(
+            "/projects",
+            json={"title": "EasyWeb", "origin": "http://127.0.0.1:18080", "goal": "Get flag"},
+        ).json()
+        pid = proj["project"]["id"]
+        mr = client.put(
+            f"/ciscn/projects/{pid}/meta",
+            json={"competition_id": cid, "track": "web", "priority": "high"},
+        )
+        assert mr.status_code == 200
+        assert mr.json()["track"] == "web"
+
+        # 4. Simulate AI finding candidate flag -> must pause project & surface to War Room
+        fr = client.post(
+            "/ciscn/internal/flag-found",
+            json={
+                "project_id": pid,
+                "from_facts": ["origin"],
+                "description": "Found CISCN{wrong_first_try}",
+                "text": "Found CISCN{wrong_first_try}",
+                "worker": "pi_primary",
+                "is_complete": True,
+            },
+        )
+        assert fr.status_code == 200
+        assert fr.json()["action"] == "pause_for_human"
+        assert client.get(f"/projects/{pid}").json()["project"]["status"] == "stopped"
+
+        wr = client.get("/ciscn/warroom").json()
+        assert wr["stats"]["pending_confirm"] == 1
+        assert wr["flag_alerts"][0]["flag"] == "CISCN{wrong_first_try}"
+
+        # 5. User clicks Flag Reject -> project resumes active & hint is injected
+        rr = client.post(
+            f"/ciscn/projects/{pid}/flag/reject",
+            json={"flag": "CISCN{wrong_first_try}", "note": "fake flag"},
+        )
+        assert rr.status_code == 200
+        pdetail = client.get(f"/projects/{pid}").json()
+        assert pdetail["project"]["status"] == "active"
+        assert any("CISCN{wrong_first_try}" in h["content"] for h in pdetail["hints"])
+
+        # 6. User clicks Flag Confirm -> project completes & AI/template WP generated
+        cr = client.post(
+            f"/ciscn/projects/{pid}/flag/confirm",
+            json={"flag": "CISCN{real_flag_2026}", "generate_wp": False},
+        )
+        assert cr.status_code == 200
+        assert client.get(f"/projects/{pid}").json()["project"]["status"] == "completed"
+
+        # Sync WP generation using custom template fallback (no real API key in test)
+        wpr = client.post(f"/ciscn/projects/{pid}/wp/generate?sync=true")
+        assert wpr.status_code == 200
+        assert "CustomWP EasyWeb" in wpr.json()["markdown"]
+        assert "CISCN{real_flag_2026}" in wpr.json()["markdown"]

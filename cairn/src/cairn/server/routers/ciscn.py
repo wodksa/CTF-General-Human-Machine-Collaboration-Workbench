@@ -687,10 +687,22 @@ def get_workspace_file(
 
 
 @router.get("/projects/{project_id}/wp")
-def generate_writeup(project_id: str, download: bool = Query(default=False)):
+def generate_writeup(project_id: str, download: bool = Query(default=False), source: str = Query(default="auto")):
     with get_conn() as conn:
         proj, facts, hints, intents, sources_by_intent = _load_project_data(conn, project_id)
         timeline = _export_timeline(conn, project_id)
+
+    ai_wp_path = Path(os.environ.get("CAIRN_CISCN_ROOT", str(BASE_DIR))) / "writeups" / f"{project_id}_WP.md"
+    if source != "rule" and ai_wp_path.is_file():
+        md = ai_wp_path.read_text(encoding="utf-8", errors="replace")
+        if download:
+            fname = f"{_safe_label(proj['title'])}_WP.md"
+            return Response(
+                content=md.encode("utf-8"),
+                media_type="text/markdown; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+            )
+        return PlainTextResponse(md, media_type="text/markdown; charset=utf-8")
 
     facts_by_id = {f["id"]: f["description"] for f in facts}
     origin = facts_by_id.get("origin", "")
@@ -1111,11 +1123,18 @@ def set_project_model(project_id: str, body: ProjectModelSetIn):
     if thinking not in ("auto", "off", "low", "medium", "high", "xhigh"):
         thinking = "auto"
 
+    d_think = (body.decision_thinking or "auto").strip()
+    if d_think not in ("auto", "off", "low", "medium", "high", "xhigh"):
+        d_think = "auto"
+
     pm = _load_project_models()
     pm[project_id] = {
         "provider_id": body.provider_id,
         "model": model,
         "thinking": thinking,
+        "decision_provider_id": (body.decision_provider_id or "").strip(),
+        "decision_model": (body.decision_model or "").strip(),
+        "decision_thinking": d_think,
         "updated_at": utcnow(),
     }
     _save_project_models(pm)

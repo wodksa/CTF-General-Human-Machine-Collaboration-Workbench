@@ -1,0 +1,16 @@
+[Unit]
+Description=Cairn Human-AI Shared Browser (Xvfb + Chromium CDP + noVNC)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/cairn-ciscn
+Environment=HOME=/root
+ExecStart=/bin/bash /opt/cairn-ciscn/scripts/start_shared_browser.sh
+Restart=on-failure
+RestartSec=3
+StandardOutput=append:/opt/cairn-ciscn/logs/shared_browser.log
+StandardError=append:/opt/cairn-ciscn/logs/shared_browser.log
+
+[Install]
+WantedBy=multi-user.target

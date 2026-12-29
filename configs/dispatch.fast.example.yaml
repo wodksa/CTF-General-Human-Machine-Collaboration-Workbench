@@ -8,11 +8,12 @@ common_env:
   TERM: "xterm-256color"
   PI_OFFLINE: "1"
   PI_TELEMETRY: "0"
+  SHARED_BROWSER_CDP: "http://127.0.0.1:9222"
 
 runtime:
   interval: 2
-  max_workers: 4
-  max_running_projects: 2
+  max_workers: 12
+  max_running_projects: 6
   max_project_workers: 2
   healthcheck_timeout: 25
   worker_healthcheck: "startup_and_task"
@@ -39,7 +40,7 @@ workers:
   - name: "pi_primary_fast"
     type: "pi"
     task_types: [bootstrap, reason, explore]
-    max_running: 2
+    max_running: 32
     priority: 0
     env:
       PI_MODEL: "kimi-k3.2-flash"
@@ -52,7 +53,7 @@ workers:
   - name: "pi_fallback_fast"
     type: "pi"
     task_types: [bootstrap, reason, explore]
-    max_running: 2
+    max_running: 32
     priority: 1
     env:
       PI_MODEL: "glm-5.3-flash"

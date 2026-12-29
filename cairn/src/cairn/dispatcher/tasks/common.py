@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from datetime import datetime, timezone
 import logging
 import os
@@ -11,11 +12,12 @@ import uuid
 from dataclasses import dataclass
 
 from cairn.dispatcher.config import DispatchConfig, WorkerConfig
-from cairn.dispatcher.protocol.client import CairnClient
+from cairn.dispatcher.protocol.client import ApiResult, CairnClient
 from cairn.dispatcher.runtime.cancellation import TaskCancellation
 from cairn.dispatcher.runtime.containers import ContainerManager
 from cairn.dispatcher.runtime.heartbeat import HeartbeatLease
 from cairn.dispatcher.runtime.process import ProcessResult
+from cairn.dispatcher.workers.health import HealthResult
 
 PROCESS_COMMUNICATE_GRACE_SECONDS = 15
 LOG_PREVIEW_LIMIT = 1200
@@ -56,6 +58,153 @@ def task_healthcheck_enabled(config: DispatchConfig) -> bool:
     if config.runtime.execution == "local":
         return False
     return config.runtime.worker_healthcheck == "startup_and_task"
+
+
+_HEALTH_CACHE_LOCK = threading.Lock()
+_HEALTH_CACHE: dict[tuple[str, ...], float] = {}
+HEALTH_CACHE_TTL_SECONDS = 60.0
+
+
+def _health_cache_key(worker: WorkerConfig) -> tuple[str, ...]:
+    env = worker.env or {}
+    return (
+        worker.type,
+        worker.name,
+        env.get("PI_BASE_URL", ""),
+        env.get("PI_MODEL", ""),
+        env.get("PI_PROVIDER_API", ""),
+        env.get("CODEX_BASE_URL", ""),
+        env.get("CODEX_MODEL", ""),
+        env.get("ANTHROPIC_BASE_URL", ""),
+        env.get("ANTHROPIC_MODEL", ""),
+    )
+
+
+def check_worker_health_cached(driver, worker: WorkerConfig, *, timeout: float) -> HealthResult:
+    """In production (CAIRN_CISCN_ROOT set), reuse positive healthcheck results for 60s
+    so high-concurrency tasks don't stall 2-7s on synchronous ping before every task."""
+    if not os.environ.get("CAIRN_CISCN_ROOT", "").strip():
+        return driver.check_health(worker, timeout=timeout)
+    key = _health_cache_key(worker)
+    now = time.monotonic()
+    with _HEALTH_CACHE_LOCK:
+        expires = _HEALTH_CACHE.get(key, 0.0)
+        if expires > now:
+            return HealthResult(ok=True, status=200, detail="cached")
+    result = driver.check_health(worker, timeout=timeout)
+    with _HEALTH_CACHE_LOCK:
+        if result.ok:
+            _HEALTH_CACHE[key] = time.monotonic() + HEALTH_CACHE_TTL_SECONDS
+        else:
+            _HEALTH_CACHE.pop(key, None)
+    return result
+
+
+def invalidate_worker_health_cache(worker: WorkerConfig) -> None:
+    key = _health_cache_key(worker)
+    with _HEALTH_CACHE_LOCK:
+        _HEALTH_CACHE.pop(key, None)
+
+
+def append_project_runtime_rules(project_id: str, prompt: str) -> str:
+    """Inject per-project track rules and competition flag format dynamically when CAIRN_CISCN_ROOT is set."""
+    ciscn_root = os.environ.get("CAIRN_CISCN_ROOT", "").strip()
+    if not ciscn_root:
+        return prompt
+    cfg_dir = Path(ciscn_root) / "configs"
+    extra_sections: list[str] = []
+    track = "auto"
+    comp_id = "default_ctf"
+    try:
+        meta_file = cfg_dir / "project_meta.json"
+        if meta_file.is_file():
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            entry = meta.get(project_id) if isinstance(meta, dict) else None
+            if isinstance(entry, dict):
+                track = str(entry.get("track") or "auto").strip().lower()
+                comp_id = str(entry.get("competition_id") or "default_ctf").strip()
+    except Exception:
+        pass
+
+    try:
+        comp_file = cfg_dir / "competitions.json"
+        if comp_file.is_file():
+            comps = json.loads(comp_file.read_text(encoding="utf-8"))
+            comp = next((c for c in (comps.get("competitions") or []) if isinstance(c, dict) and c.get("id") == comp_id), None)
+            if comp:
+                flag_regex = str(comp.get("flag_regex") or "").strip()
+                comp_name = str(comp.get("name") or comp_id).strip()
+                if flag_regex:
+                    extra_sections.append(
+                        f"## 当前赛事与 Flag 规范\n- 赛事：{comp_name}\n- 目标 Flag 正则：`{flag_regex}`\n"
+                        "- 拿到真实 Flag 后必须在 `description` 中完整原样输出该 Flag。"
+                    )
+    except Exception:
+        pass
+
+    if track and track != "auto":
+        track_file = cfg_dir / "tracks" / f"{track}.txt"
+        if track_file.is_file():
+            try:
+                content = track_file.read_text(encoding="utf-8").strip()
+                if content:
+                    extra_sections.append(content)
+            except Exception:
+                pass
+
+    if not extra_sections:
+        return prompt
+    return prompt.rstrip() + "\n\n" + "\n\n".join(extra_sections) + "\n"
+
+
+def handle_project_completion_with_flag_hook(
+    client: CairnClient,
+    project_id: str,
+    from_facts: list[str],
+    description: str,
+    worker_name: str,
+    *,
+    extra_text: str = "",
+) -> ApiResult | None:
+    """Intercept project completion in Workbench mode so Flag confirmation / auto-submit runs cleanly.
+    Returns:
+      - ApiResult from client.complete(...) if completion should proceed (or CAIRN_CISCN_ROOT is unset).
+      - None if the server intercepted the candidate Flag (paused for War Room confirmation,
+        or rejected wrong Flag in full_auto and queued continued solving).
+    """
+    ciscn_root = os.environ.get("CAIRN_CISCN_ROOT", "").strip()
+    if not ciscn_root:
+        return client.complete(project_id, from_facts, description, worker_name)
+
+    combined = f"{extra_text}\n{description}".strip() if extra_text else description
+    try:
+        resp = client._session.post(
+            f"{client.base_url}/ciscn/internal/flag-found",
+            json={
+                "project_id": project_id,
+                "from_facts": from_facts,
+                "description": description,
+                "text": combined,
+                "worker": worker_name,
+                "is_complete": True,
+            },
+            timeout=30,
+        )
+        if resp.ok:
+            payload = resp.json()
+            action = str(payload.get("action") or "complete")
+            if action in ("pause_for_human", "reject_continue"):
+                LOG.info(
+                    "flag hook intercepted completion project=%s action=%s flag=%s",
+                    project_id,
+                    action,
+                    payload.get("flag", ""),
+                )
+                return None
+    except Exception as exc:
+        LOG.warning("flag hook callback failed project=%s error=%s (falling back to normal complete)", project_id, exc)
+
+    return client.complete(project_id, from_facts, description, worker_name)
 
 
 def write_graph_snapshot_reference(
@@ -210,6 +359,7 @@ def write_conclude_result_with_fact_id(
                 total_ms,
             )
         maybe_trigger_human_intervention(client, project_id, description, worker_name=worker_name)
+        maybe_scan_flag_in_fact(client, project_id, description, worker_name=worker_name)
         return ConcludeWriteResult(status="success", fact_id=fact_id)
     if response.status_code == 403:
         LOG.info(
@@ -441,3 +591,31 @@ def maybe_trigger_human_intervention(
     except Exception as exc:
         LOG.warning("failed to auto-pause project=%s on NEED_HUMAN: %s", project_id, exc)
     return True
+
+
+def maybe_scan_flag_in_fact(
+    client: CairnClient,
+    project_id: str,
+    description: str,
+    *,
+    worker_name: str = "",
+) -> None:
+    """Best-effort notify server when an explore fact itself already mentions a real Flag."""
+    ciscn_root = os.environ.get("CAIRN_CISCN_ROOT", "").strip()
+    if not ciscn_root or not description or "{" not in description:
+        return
+    try:
+        client._session.post(
+            f"{client.base_url}/ciscn/internal/flag-found",
+            json={
+                "project_id": project_id,
+                "from_facts": [],
+                "description": description,
+                "text": description,
+                "worker": worker_name,
+                "is_complete": False,
+            },
+            timeout=15,
+        )
+    except Exception:
+        pass

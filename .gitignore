@@ -7,13 +7,19 @@ configs/active_dispatch.yaml
 configs/ai_profiles.json
 configs/project_models.json
 configs/human_requests.json
+configs/runtime_limits.json
+configs/competitions.json
+configs/project_meta.json
 
-# Runtime state, logs, uploads, submissions
+# Runtime state, logs, uploads, submissions, writeups, browser profile
 data/
 logs/
 uploads/
 submissions/
+writeups/
+browser-profile/
 smoke_test/
+acl-recovery/
 *.db
 *.db-shm
 *.db-wal

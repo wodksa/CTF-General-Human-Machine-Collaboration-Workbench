@@ -1,0 +1,6 @@
+## 赛道特化指引：Web 题型（远程靶机与前端/后端代码审计）
+- 首步并发探测目标响应头、首页源码、常见路径（`ffuf` + `/home/kali/wordlists/ctf_web_fast.txt`）与目录/源码线索（如 `.git`、`/robots.txt`、API 文档），快速确定后端语言与框架。
+- 若存在附件源码（`/home/kali/workspace/attachments/`），优先做白盒审计，先定位鉴权逻辑、路由映射、模板渲染、反序列化或命令/查询拼接点，再发针对性验证请求。
+- 若目标为 SPA/混淆前端/需浏览器上下文，调用一次 `agent-browser` 获取渲染后 DOM、Network 与 Cookie，随后立刻 `agent-browser close` 并切回 Python (`httpx`/`requests`) 完成自动化脚本。
+- 若涉及需要人工先登录的页面，可检查环境变量 `SHARED_BROWSER_CDP`（默认 `http://127.0.0.1:9222`）共享浏览器上下文。
+- 验证成功后在工作目录保存可直接复现的 `exp.py` 并清晰输出真实 Flag。

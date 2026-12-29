@@ -1,0 +1,5 @@
+## 赛道特化指引：Misc 题型（流量分析、取证、隐写与编码）
+- 首步对 `/home/kali/workspace/attachments/` 中所有文件执行 `file`、`exiftool`/`strings`、`binwalk`、压缩包结构与目录清单检查，避免遗漏隐藏文件或尾部附加数据。
+- 流量题优先使用 `tshark` 统计协议分布、提取 HTTP 对象/TCP 流/DNS 隧道/USB HID 报文；图像/音频题用 Python `Pillow`/`numpy`/`scipy` 检查 LSB、通道差异、调色板、频谱与文件尾结构。
+- 内存/磁盘/日志取证优先编写 Python 脚本批量检索关键字、时间戳异常与编码片段。
+- 编写完整的提取还原脚本 `solve.py` 并输出真实 Flag。

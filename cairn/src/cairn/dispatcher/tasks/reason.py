@@ -16,9 +16,12 @@ from cairn.dispatcher.runtime.cancellation import TaskCancellation
 from cairn.dispatcher.runtime.containers import ContainerManager
 from cairn.dispatcher.runtime.heartbeat import HeartbeatLease
 from cairn.dispatcher.tasks.common import (
+    append_project_runtime_rules,
     best_effort_release_reason,
     cancel_reason,
+    check_worker_health_cached,
     did_timeout,
+    handle_project_completion_with_flag_hook,
     preview,
     resolve_project_worker_override,
     run_worker_process,
@@ -56,7 +59,7 @@ def run_reason_task(
                 worker.name,
                 healthcheck_timeout,
             )
-            health = driver.check_health(worker, timeout=healthcheck_timeout)
+            health = check_worker_health_cached(driver, worker, timeout=healthcheck_timeout)
             if cancellation.is_cancelled:
                 LOG.info(
                     "reason cancelled during healthcheck project=%s worker=%s reason=%s",
@@ -102,19 +105,22 @@ def run_reason_task(
             len(project.hints),
             len(open_intents),
         )
-        prompt = render_prompt(
-            load_prompt(config.runtime.prompt_group, "reason.md"),
-            {
-                "graph_yaml": write_graph_snapshot_reference(
-                    container_manager,
-                    container_name,
-                    export_yaml.strip(),
-                    phase="reason_execute",
-                ),
-                "fact_ids": format_fact_ids(allowed_fact_ids),
-                "open_intents": format_open_intents(open_intents),
-                "max_intents": str(config.tasks.reason.max_intents),
-            },
+        prompt = append_project_runtime_rules(
+            project.project.id,
+            render_prompt(
+                load_prompt(config.runtime.prompt_group, "reason.md"),
+                {
+                    "graph_yaml": write_graph_snapshot_reference(
+                        container_manager,
+                        container_name,
+                        export_yaml.strip(),
+                        phase="reason_execute",
+                    ),
+                    "fact_ids": format_fact_ids(allowed_fact_ids),
+                    "open_intents": format_open_intents(open_intents),
+                    "max_intents": str(config.tasks.reason.max_intents),
+                },
+            ),
         )
 
         session = driver.prepare_session()
@@ -204,7 +210,15 @@ def run_reason_task(
             )
             return "rejected"
         if kind == "complete":
-            response = client.complete(project.project.id, data["from"], data["description"], worker.name)
+            response = handle_project_completion_with_flag_hook(
+                client,
+                project.project.id,
+                data["from"],
+                data["description"],
+                worker.name,
+            )
+            if response is None:
+                return "success"
             if response.status_code == 403:
                 LOG.info("project became inactive during reason complete project=%s worker=%s", project.project.id, worker.name)
                 return "success"

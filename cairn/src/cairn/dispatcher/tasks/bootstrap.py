@@ -15,9 +15,12 @@ from cairn.dispatcher.runtime.cancellation import TaskCancellation
 from cairn.dispatcher.runtime.containers import ContainerManager
 from cairn.dispatcher.runtime.heartbeat import HeartbeatLease
 from cairn.dispatcher.tasks.common import (
+    append_project_runtime_rules,
     best_effort_release,
     cancel_reason,
+    check_worker_health_cached,
     did_timeout,
+    handle_project_completion_with_flag_hook,
     project_allows_conclude_fallback,
     preview,
     resolve_project_worker_override,
@@ -58,7 +61,7 @@ def run_bootstrap_task(
                 worker.name,
                 healthcheck_timeout,
             )
-            health = driver.check_health(worker, timeout=healthcheck_timeout)
+            health = check_worker_health_cached(driver, worker, timeout=healthcheck_timeout)
             if cancellation.is_cancelled:
                 LOG.info(
                     "bootstrap cancelled during healthcheck project=%s intent=%s worker=%s reason=%s",
@@ -91,9 +94,12 @@ def run_bootstrap_task(
                 best_effort_release(client, project.project.id, intent.id, worker.name)
                 return "unhealthy"
 
-        prompt = render_prompt(
-            load_prompt(config.runtime.prompt_group, "bootstrap.md"),
-            _bootstrap_prompt_replacements(project),
+        prompt = append_project_runtime_rules(
+            project.project.id,
+            render_prompt(
+                load_prompt(config.runtime.prompt_group, "bootstrap.md"),
+                _bootstrap_prompt_replacements(project),
+            ),
         )
 
         session = driver.prepare_session()
@@ -435,7 +441,16 @@ def _write_bootstrap_complete_result(
         )
         return "success"
 
-    response = client.complete(project_id, [conclude.fact_id], complete_description, worker_name)
+    response = handle_project_completion_with_flag_hook(
+        client,
+        project_id,
+        [conclude.fact_id],
+        complete_description,
+        worker_name,
+        extra_text=fact_description,
+    )
+    if response is None:
+        return "success"
     if response.status_code in (403, 409):
         LOG.info(
             "bootstrap complete deferred project=%s intent=%s worker=%s source=%s status=%s fact_id=%s",

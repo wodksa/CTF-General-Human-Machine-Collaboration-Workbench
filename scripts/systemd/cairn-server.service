@@ -5,6 +5,7 @@ After=network.target docker.service
 [Service]
 Type=simple
 WorkingDirectory=/opt/cairn-ciscn
+Environment=CAIRN_CISCN_ROOT=/opt/cairn-ciscn
 ExecStart=/opt/cairn-ciscn/Cairn/cairn/.venv/bin/cairn serve --host 0.0.0.0 --port 8090 --db-path /opt/cairn-ciscn/data/cairn.db
 Restart=on-failure
 RestartSec=3

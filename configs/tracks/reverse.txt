@@ -1,0 +1,5 @@
+## 赛道特化指引：Reverse 题型（逆向工程与算法还原）
+- 首步对附件执行 `file`、`strings`、`readelf`/`objdump`、`binwalk` 检查文件格式、加壳特征（UPX 等）、语言类型（C/C++/Go/Rust/Python PyInstaller/ELF/PE/WASM/APK）与关键校验函数。
+- 预装工具：`gdb`（带 `gef`）、`radare2`、`objdump`、`ltrace`、`strace`、`z3-solver`、`capstone`、`unicorn`、`angr`（如可用）。
+- 复杂校验逻辑优先静态提取关键约束并用 `z3-solver` 或 `unicorn` 模拟求解，减少盲目单步调试；若发现自解密或校验表，可用 `gdb -batch` 在关键断点直接 dump 内存。
+- 还原算法后编写 `solve.py` 验证输入能否通过校验并输出真实 Flag。
