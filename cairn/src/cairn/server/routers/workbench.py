@@ -10,6 +10,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import quote
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +27,7 @@ from cairn.server.routers.ciscn import (
     _call_triage_llm,
     _container_name,
     _extract_codex_traces,
+    _extract_json_obj,
     _extract_pi_traces,
     _get_dispatcher_status,
     _get_docker_container,
@@ -36,6 +38,7 @@ from cairn.server.routers.ciscn import (
     _project_upload_dir,
     _read_container_workspace_file,
     _safe_label,
+    _save_project_models,
     generate_writeup as generate_rule_writeup,
 )
 from cairn.server.routers.export import _export_timeline, _load_project_data, format_export_timestamp
@@ -366,6 +369,11 @@ def _default_meta(comp_id: str = "default_ctf") -> dict[str, Any]:
         "competition_id": comp_id,
         "track": "auto",
         "priority": "normal",
+        "difficulty": "",
+        "difficulty_label": "",
+        "auto_workers": 0,
+        "auto_thinking": "",
+        "auto_reason": "",
         "flag_status": "none",
         "candidate_flag": "",
         "confirmed_flag": "",
@@ -1077,6 +1085,265 @@ def get_ai_wp(project_id: str):
     }
 
 
+def _extract_raw_session_jsonl(project_id: str) -> tuple[str, int]:
+    """Extract raw AI session JSONL lines from the challenge's isolated Docker container
+    (Pi Agent /tmp/cairn-pi/*/sessions/*.jsonl and Codex /home/kali/.codex/sessions/*.jsonl).
+    Returns (merged_jsonl_text, session_file_count).
+    """
+    client, container = _get_docker_container(project_id)
+    if container is None:
+        return "", 0
+    collected: list[tuple[str, bytes]] = []
+    try:
+        for arc_path, marker in (("/tmp/cairn-pi", "/sessions/"), ("/home/kali/.codex/sessions", "")):
+            try:
+                bits, _ = container.get_archive(arc_path)
+            except DockerException:
+                continue
+            buf = io.BytesIO()
+            for chunk in bits:
+                buf.write(chunk)
+            buf.seek(0)
+            try:
+                with tarfile.open(fileobj=buf, mode="r:*") as tf:
+                    for member in tf.getmembers():
+                        if not member.isfile() or not member.name.endswith(".jsonl"):
+                            continue
+                        if marker and marker not in member.name:
+                            continue
+                        f = tf.extractfile(member)
+                        if f is not None:
+                            collected.append((member.name, f.read()))
+            except tarfile.TarError:
+                continue
+    finally:
+        if client is not None:
+            client.close()
+
+    if not collected:
+        return "", 0
+    collected.sort(key=lambda item: item[0])
+    lines_out: list[str] = []
+    for _fname, raw in collected:
+        for line in raw.decode("utf-8", errors="replace").splitlines():
+            stripped = line.strip()
+            if stripped:
+                lines_out.append(stripped)
+    return ("\n".join(lines_out) + ("\n" if lines_out else "")), len(collected)
+
+
+def _attachment_header(filename: str) -> str:
+    suffix = Path(filename).suffix
+    stem = Path(filename).stem
+    ascii_stem = re.sub(r"[^a-zA-Z0-9._-]", "_", stem).strip("_") or "cairn_export"
+    ascii_name = f"{ascii_stem}{suffix}"
+    encoded = quote(filename, safe="")
+    return f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded}'
+
+
+@router.get("/projects/{project_id}/session-jsonl")
+def download_project_session_jsonl(project_id: str, check: bool = Query(default=False)):
+    with get_conn() as conn:
+        proj = get_project_or_404(conn, project_id)
+    content, file_count = _extract_raw_session_jsonl(project_id)
+    if check:
+        return {
+            "project_id": project_id,
+            "available": bool(content),
+            "session_files": file_count,
+            "bytes": len(content.encode("utf-8")),
+        }
+    if not content:
+        raise HTTPException(404, "当前题目尚未产生 AI 会话日志（.jsonl），请等待 AI 启动执行后再下载")
+    fname = f"{_safe_label(proj['title'])}_session.jsonl"
+    return Response(
+        content=content.encode("utf-8"),
+        media_type="application/x-ndjson; charset=utf-8",
+        headers={"Content-Disposition": _attachment_header(fname)},
+    )
+
+
+def _heuristic_auto_tune(title: str, origin: str, goal: str, attachments: list[str]) -> dict[str, Any]:
+    blob = f"{title} {origin} {goal} {' '.join(attachments)}".lower()
+    track = "auto"
+    if any(k in blob for k in ("pwn", "libc", "elf", "rop", "heap", "stack", "glibc", "nc ", "canary", "seccomp", "ret2")):
+        track = "pwn"
+    elif any(k in blob for k in ("crypto", "rsa", "aes", "ecc", "cipher", "modulus", "prime", "hash", "ecdsa", "lcg", "密码")):
+        track = "crypto"
+    elif any(k in blob for k in ("reverse", "rev", "ida", "apk", "wasm", "pe32", "crackme", "upx", "逆向", ".exe")):
+        track = "reverse"
+    elif any(k in blob for k in ("onnx", "torch", ".pt", ".pth", "safetensors", "llm", "prompt", "model", "adversarial", "ai安全")):
+        track = "ai"
+    elif any(k in blob for k in ("misc", "pcap", "pcapng", "wireshark", "png", "jpg", "wav", "zip", "forensic", "隐写", "流量", "取证")):
+        track = "misc"
+    elif any(k in blob for k in ("http://", "https://", "web", "php", "flask", "node", "java", "sql", "jwt", "cookie", "api", "xss", "ssti")):
+        track = "web"
+
+    if track == "pwn":
+        return {
+            "track": "pwn",
+            "difficulty": "hard",
+            "difficulty_label": "深度攻坚",
+            "difficulty_score": 7,
+            "recommended_thinking": "xhigh",
+            "recommended_workers": 3,
+            "recommended_bootstrap": True,
+            "priority": "normal",
+            "reason": "自动识别为 Pwn 二进制题型，已自动分配高深度思考 (xhigh) 与 3 路并发探索。",
+            "first_step_hint": "",
+        }
+    if track in ("reverse", "crypto", "ai"):
+        return {
+            "track": track,
+            "difficulty": "medium",
+            "difficulty_label": "中等深度",
+            "difficulty_score": 6,
+            "recommended_thinking": "high",
+            "recommended_workers": 2,
+            "recommended_bootstrap": True,
+            "priority": "normal",
+            "reason": f"自动识别为 {track.upper()} 题型，已自动分配 high 思考深度与 2 路并发。",
+            "first_step_hint": "",
+        }
+    return {
+        "track": track if track != "auto" else "web",
+        "difficulty": "medium",
+        "difficulty_label": "快速突破",
+        "difficulty_score": 4,
+        "recommended_thinking": "medium",
+        "recommended_workers": 2,
+        "recommended_bootstrap": True,
+        "priority": "high",
+        "reason": "自动识别为 Web/常规题型，优先高优快速验证突破（medium 思考 + 2 路并发）。",
+        "first_step_hint": "",
+    }
+
+
+class AutoTuneIn(BaseModel):
+    use_llm: bool = True
+    force_track: str | None = None
+
+
+@router.post("/projects/{project_id}/auto-tune")
+def auto_tune_project(project_id: str, body: AutoTuneIn):
+    """Automatically classify track & difficulty with the Decision Layer Brain (falling back to fast heuristics),
+    then auto-configure track rules, thinking depth, per-project concurrency, and priority without manual tier picking."""
+    with get_conn() as conn:
+        proj = get_project_or_404(conn, project_id)
+        facts = {
+            r["id"]: r["description"]
+            for r in conn.execute("SELECT id, description FROM facts WHERE project_id = ?", (project_id,)).fetchall()
+        }
+        hints = [
+            r["content"]
+            for r in conn.execute("SELECT content FROM hints WHERE project_id = ?", (project_id,)).fetchall()
+        ]
+    up_dir = _project_upload_dir(project_id)
+    att_names = [f.name for f in up_dir.iterdir() if f.is_file()] if up_dir.is_dir() else []
+    origin = facts.get("origin", "")
+    goal = facts.get("goal", "")
+
+    verdict = _heuristic_auto_tune(proj["title"], origin, goal, att_names)
+    source = "heuristic"
+
+    if body.use_llm:
+        profiles = _load_ai_profiles()
+        providers = profiles.get("providers") or []
+        pid = str(profiles.get("triage_provider_id") or profiles.get("default_provider_id") or "").strip()
+        prov = next((p for p in providers if p.get("id") == pid), None) or (providers[0] if providers else None)
+        model = str(profiles.get("triage_model") or profiles.get("default_model") or "").strip()
+        if prov and model:
+            user_prompt = (
+                f"题目名称：{proj['title']}\n"
+                f"起点：{origin}\n"
+                f"目标：{goal}\n"
+                f"已有提示：{'; '.join(hints) or '无'}\n"
+                f"附件：{', '.join(att_names) or '无'}\n"
+                "请自动判断赛道题型、难度并给出最优思考深度与单题并发数。"
+            )
+            try:
+                raw = _call_triage_llm(prov, model, user_prompt)
+                parsed = _extract_json_obj(raw)
+                if isinstance(parsed, dict):
+                    tr = str(parsed.get("track") or verdict["track"]).strip().lower()
+                    if tr in VALID_TRACKS and tr != "auto":
+                        verdict["track"] = tr
+                    diff = str(parsed.get("difficulty") or verdict["difficulty"]).strip().lower()
+                    if diff in ("easy", "medium", "hard", "hell"):
+                        verdict["difficulty"] = diff
+                    th = str(parsed.get("recommended_thinking") or verdict["recommended_thinking"]).strip().lower()
+                    if th in ("off", "low", "medium", "high", "xhigh"):
+                        verdict["recommended_thinking"] = th
+                    try:
+                        verdict["recommended_workers"] = max(1, min(4, int(parsed.get("recommended_workers", verdict["recommended_workers"]))))
+                    except Exception:
+                        pass
+                    verdict["difficulty_label"] = str(parsed.get("difficulty_label") or verdict["difficulty_label"])
+                    verdict["reason"] = str(parsed.get("reason") or verdict["reason"])
+                    verdict["first_step_hint"] = str(parsed.get("first_step_hint") or "").strip()
+                    verdict["priority"] = "high" if diff in ("easy", "medium") else "normal"
+                    if isinstance(parsed.get("recommended_bootstrap"), bool):
+                        verdict["recommended_bootstrap"] = parsed["recommended_bootstrap"]
+                    source = f"llm:{model}"
+            except Exception:
+                pass
+
+    if body.force_track and body.force_track.strip().lower() in VALID_TRACKS and body.force_track.strip().lower() != "auto":
+        verdict["track"] = body.force_track.strip().lower()
+
+    # Persist auto-tuned metadata
+    meta = _update_project_meta(
+        project_id,
+        {
+            "track": verdict["track"],
+            "priority": verdict.get("priority", "normal"),
+            "difficulty": verdict["difficulty"],
+            "difficulty_label": verdict["difficulty_label"],
+            "auto_workers": verdict["recommended_workers"],
+            "auto_thinking": verdict["recommended_thinking"],
+            "auto_reason": verdict["reason"][:300],
+        },
+    )
+
+    # Persist execution thinking depth override while keeping default/selected model
+    profiles = _load_ai_profiles()
+    pm = _load_project_models()
+    existing_pm = pm.get(project_id) if isinstance(pm.get(project_id), dict) else {}
+    exec_pid = str(existing_pm.get("provider_id") or profiles.get("default_provider_id") or "")
+    exec_model = str(existing_pm.get("model") or profiles.get("default_model") or "")
+    if exec_pid and exec_model:
+        pm[project_id] = {
+            **existing_pm,
+            "provider_id": exec_pid,
+            "model": exec_model,
+            "thinking": verdict["recommended_thinking"],
+            "updated_at": utcnow(),
+        }
+        _save_project_models(pm)
+
+    # Persist bootstrap preference and optional DecisionBrain first-step hint
+    with get_conn() as conn:
+        if isinstance(verdict.get("recommended_bootstrap"), bool):
+            conn.execute(
+                "UPDATE projects SET bootstrap_enabled = ? WHERE id = ?",
+                (1 if verdict["recommended_bootstrap"] else 0, project_id),
+            )
+        fsh = str(verdict.get("first_step_hint") or "").strip()
+        if fsh and not any(fsh in h for h in hints):
+            hid = next_hint_id(conn, project_id)
+            conn.execute(
+                "INSERT INTO hints (id, project_id, content, creator, created_at) VALUES (?, ?, ?, 'DecisionBrain', ?)",
+                (hid, project_id, f"【决策大脑首步策略 · {verdict['track'].upper()} / {verdict['recommended_thinking']}】{fsh}", utcnow()),
+            )
+
+    return {
+        "project_id": project_id,
+        "source": source,
+        "verdict": verdict,
+        "meta": meta,
+    }
+
+
 @router.get("/competitions/{comp_id}/export-all")
 def export_competition_bundle(comp_id: str):
     comp = _get_competition(comp_id)
@@ -1092,22 +1359,20 @@ def export_competition_bundle(comp_id: str):
 
     buf = io.BytesIO()
     summary_lines = [
-        f"# {comp['name']} — 赛事战果与 WriteUp 总汇",
+        f"# {comp['name']} — 赛事战果、WriteUp 与 AI 会话日志总汇",
         "",
         f"- 导出时间：{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}",
         f"- 题目总数：{len(matched)}",
         "",
-        "| 编号 | 题目 | 赛道 | 状态 | Flag |",
-        "| --- | --- | --- | --- | --- |",
+        "| 编号 | 题目 | 赛道 | 状态 | Flag | AI会话(.jsonl) |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
         for proj, m in matched:
             pid = proj["id"]
             label = _safe_label(proj["title"] or pid)
             flag = m.get("confirmed_flag") or m.get("candidate_flag") or "-"
-            summary_lines.append(
-                f"| `{pid}` | {proj['title']} | {str(m.get('track') or 'auto').upper()} | {proj['status']} | `{flag}` |"
-            )
+
             wp_path = _writeups_dir() / f"{pid}_WP.md"
             if wp_path.is_file():
                 wp_bytes = wp_path.read_bytes()
@@ -1118,23 +1383,35 @@ def export_competition_bundle(comp_id: str):
             info.size = len(wp_bytes)
             tf.addfile(info, io.BytesIO(wp_bytes))
 
-            # Add timeline
+            # Include raw AI session JSONL for competition submission!
+            jsonl_text, _cnt = _extract_raw_session_jsonl(pid)
+            has_jsonl = bool(jsonl_text)
+            if has_jsonl:
+                jb = jsonl_text.encode("utf-8")
+                jinfo = tarfile.TarInfo(f"{label}/{label}_session.jsonl")
+                jinfo.size = len(jb)
+                tf.addfile(jinfo, io.BytesIO(jb))
+
             with get_conn() as conn:
                 tl = _export_timeline(conn, pid).encode("utf-8")
             tinfo = tarfile.TarInfo(f"{label}/timeline.txt")
             tinfo.size = len(tl)
             tf.addfile(tinfo, io.BytesIO(tl))
 
+            summary_lines.append(
+                f"| `{pid}` | {proj['title']} | {str(m.get('track') or 'auto').upper()} | {proj['status']} | `{flag}` | {'已附带' if has_jsonl else '无'} |"
+            )
+
         sum_bytes = ("\n".join(summary_lines) + "\n").encode("utf-8")
         sinfo = tarfile.TarInfo("README_SUMMARY.md")
         sinfo.size = len(sum_bytes)
         tf.addfile(sinfo, io.BytesIO(sum_bytes))
 
-    fname = f"{_safe_label(comp['name'])}_all_writeups.tar.gz"
+    fname = f"{_safe_label(comp['name'])}_WP_and_JSONL.tar.gz"
     return Response(
         content=buf.getvalue(),
         media_type="application/gzip",
-        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        headers={"Content-Disposition": _attachment_header(fname)},
     )
 
 
@@ -1352,9 +1629,26 @@ def get_warroom(competition_id: str | None = Query(default=None)):
     limits = _load_runtime_limits()
     hw = _read_host_hardware()
 
+    # Compute per-competition progress counts across all projects
+    comp_stats: dict[str, dict[str, int]] = {}
+    for c in comps_store["competitions"]:
+        comp_stats[c["id"]] = {"total": 0, "active": 0, "solved": 0, "pending": 0}
+    for card in cards:
+        cid = card["meta"].get("competition_id") or "default_ctf"
+        bucket = comp_stats.setdefault(cid, {"total": 0, "active": 0, "solved": 0, "pending": 0})
+        bucket["total"] += 1
+        if card["status"] == "active":
+            bucket["active"] += 1
+        fs = card["meta"].get("flag_status", "none")
+        if card["status"] == "completed" or fs == "confirmed_correct":
+            bucket["solved"] += 1
+        elif fs in ("pending_confirm", "submit_failed"):
+            bucket["pending"] += 1
+
     return {
         "active_competition_id": active_comp_id,
         "competitions": [_sanitize_competition_for_ui(c) for c in comps_store["competitions"]],
+        "comp_stats": comp_stats,
         "dispatcher": _get_dispatcher_status(),
         "limits": limits,
         "hardware": hw,

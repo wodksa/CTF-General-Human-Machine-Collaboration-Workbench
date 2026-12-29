@@ -9,7 +9,7 @@ import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import docker
 from docker.errors import DockerException, NotFound
@@ -54,6 +54,15 @@ def _safe_filename(raw: str) -> str:
     if not name or name in (".", "..") or "/" in name or "\\" in name:
         raise HTTPException(400, "Invalid filename")
     return name
+
+
+def _attachment_header(filename: str) -> str:
+    suffix = Path(filename).suffix
+    stem = Path(filename).stem
+    ascii_stem = re.sub(r"[^a-zA-Z0-9._-]", "_", stem).strip("_") or "cairn_file"
+    ascii_name = f"{ascii_stem}{suffix}"
+    encoded = quote(filename, safe="")
+    return f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded}'
 
 
 def _safe_label(text: str) -> str:
@@ -677,7 +686,7 @@ def get_workspace_file(
         return Response(
             content=data,
             media_type="application/octet-stream",
-            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+            headers={"Content-Disposition": _attachment_header(fname)},
         )
     try:
         text = data.decode("utf-8")
@@ -700,7 +709,7 @@ def generate_writeup(project_id: str, download: bool = Query(default=False), sou
             return Response(
                 content=md.encode("utf-8"),
                 media_type="text/markdown; charset=utf-8",
-                headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+                headers={"Content-Disposition": _attachment_header(fname)},
             )
         return PlainTextResponse(md, media_type="text/markdown; charset=utf-8")
 
@@ -794,7 +803,7 @@ def generate_writeup(project_id: str, download: bool = Query(default=False), sou
         return Response(
             content=md.encode("utf-8"),
             media_type="text/markdown; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+            headers={"Content-Disposition": _attachment_header(fname)},
         )
     return PlainTextResponse(md, media_type="text/markdown; charset=utf-8")
 
@@ -1184,24 +1193,24 @@ class TriageRequestIn(BaseModel):
     model: str | None = None
 
 
-TRIAGE_SYSTEM_PROMPT = """你是资深 CISCN/CTF 总指挥与难度评估专家，专门评估远程/容器类 Web 与 Pwn 题目的难度并给出最优算力档位分配。
+TRIAGE_SYSTEM_PROMPT = """你是资深 CTF 竞赛总指挥与全赛道难度评估专家，支持 Web、Pwn、Crypto、Reverse、Misc、AI 六大赛道（远程容器题与静态附件题均支持）。
 请严格只输出一个合法 JSON 对象，不要输出任何额外文字或 Markdown 代码块包裹。JSON 字段必须严格如下：
 {
-  "track": "Web" | "Pwn" | "Web+Pwn" | "Other",
+  "track": "web" | "pwn" | "crypto" | "reverse" | "misc" | "ai",
   "difficulty": "easy" | "medium" | "hard" | "hell",
-  "difficulty_label": "简单（抢血速通）" | "中等" | "困难（重炮攻坚）" | "极难（压轴/需人工辅助）",
+  "difficulty_label": "简单（速通）" | "中等" | "困难（深度攻坚）" | "极难（压轴攻坚）",
   "difficulty_score": 1到10的整数,
-  "recommended_tier": "fast" | "heavy",
   "recommended_thinking": "medium" | "high" | "xhigh",
+  "recommended_workers": 1到4的整数,
   "recommended_bootstrap": true 或 false,
-  "reason": "2~3句简明硬核的技术判断依据（指出考点、保护机制、利用链长度或坑点）",
-  "first_step_hint": "1句给做题AI的精准首步突破建议（具体可执行）"
+  "reason": "1~2句简明技术判断依据（指出题型考点与关键方向）",
+  "first_step_hint": "1句给执行层AI的精准首步建议（具体可执行）"
 }
-评估准则：
-- easy (1-3分)：单步常见Web漏洞（简单SQLi/弱口令/文件包含/源码泄露/常规反序列化）或无保护/简单栈溢出Pwn -> recommended_tier="fast", recommended_thinking="medium"。
-- medium (4-6分)：需要2~3步组合（如信息泄露+绕过/前端混淆+API利用/基础ret2libc或fmtstr） -> Web优先"fast"+"high"，Pwn视保护给"heavy"+"high"。
-- hard (7-8分)：复杂多步链、严苛WAF/沙箱、Full RELRO+PIE+Canary+Seccomp ORW、现代glibc堆题、自定义协议/复杂代码审计 -> recommended_tier="heavy", recommended_thinking="xhigh"。
-- hell (9-10分)：内核Pwn、复杂堆风水+IO_FILE、强混淆二进制、多服务内网横向组合题 -> recommended_tier="heavy", recommended_thinking="xhigh"，并在reason中提示需要人工配合给关键提示。
+自动调参准则：
+- easy (1-3分)：常规单步题 -> recommended_thinking="medium", recommended_workers=1, recommended_bootstrap=true。
+- medium (4-6分)：需要2~3步组合分析或脚本求解 -> recommended_thinking="high", recommended_workers=2, recommended_bootstrap=true。
+- hard (7-8分)：复杂多步链、强保护二进制、复杂逆向/密码/协议 -> recommended_thinking="xhigh", recommended_workers=3, recommended_bootstrap=true。
+- hell (9-10分)：压轴复杂综合题 -> recommended_thinking="xhigh", recommended_workers=4, recommended_bootstrap=false。
 """
 
 
@@ -1373,16 +1382,25 @@ def run_ai_triage(body: TriageRequestIn):
     except Exception:
         score = 5
 
+    raw_track = str(verdict.get("track") or "auto").strip().lower()
+    if raw_track not in ("web", "pwn", "crypto", "reverse", "misc", "ai"):
+        raw_track = "web" if "web" in raw_track else ("pwn" if "pwn" in raw_track else "auto")
+    try:
+        rec_workers = max(1, min(4, int(verdict.get("recommended_workers", 3 if diff in ("hard", "hell") else 2))))
+    except Exception:
+        rec_workers = 3 if diff in ("hard", "hell") else 2
+
     return {
         "triage_model": model,
         "triage_provider_name": prov.get("name", pid),
-        "track": str(verdict.get("track") or "Web"),
+        "track": raw_track,
         "difficulty": diff,
         "difficulty_label": str(verdict.get("difficulty_label") or diff_labels[diff]),
         "difficulty_score": score,
         "recommended_tier": tier,
-        "recommended_tier_label": "重炮攻坚档 (heavy)" if tier == "heavy" else "抢血档 (fast)",
+        "recommended_tier_label": "深度攻坚" if tier == "heavy" else "标准速通",
         "recommended_thinking": thinking,
+        "recommended_workers": rec_workers,
         "recommended_bootstrap": bool(verdict.get("recommended_bootstrap", True)),
         "reason": str(verdict.get("reason") or "").strip(),
         "first_step_hint": str(verdict.get("first_step_hint") or "").strip(),

@@ -225,6 +225,31 @@ class DispatcherLoop:
         except Exception:
             return default_mw, default_mrp, default_mpw
 
+    def _project_auto_workers_cap(self, project_id: str, global_project_cap: int) -> int:
+        """Respect AI decision-layer per-project worker budget (auto_workers) if configured."""
+        ciscn_root = os.environ.get("CAIRN_CISCN_ROOT", "").strip()
+        if not ciscn_root:
+            return global_project_cap
+        meta_file = Path(ciscn_root) / "configs" / "project_meta.json"
+        if not meta_file.is_file():
+            return global_project_cap
+        try:
+            mtime = meta_file.stat().st_mtime
+            cache = getattr(self, "_meta_cache", None)
+            if cache is not None and cache[0] == mtime:
+                meta = cache[1]
+            else:
+                loaded = json.loads(meta_file.read_text(encoding="utf-8"))
+                meta = loaded if isinstance(loaded, dict) else {}
+                self._meta_cache = (mtime, meta)
+            entry = meta.get(project_id)
+            if isinstance(entry, dict) and entry.get("auto_workers"):
+                aw = max(1, min(8, int(entry["auto_workers"])))
+                return min(global_project_cap, aw)
+        except Exception:
+            pass
+        return global_project_cap
+
     def _project_priority_rank(self, project_id: str) -> int:
         """Priority ordering: high=0, normal=1, low=2."""
         ciscn_root = os.environ.get("CAIRN_CISCN_ROOT", "").strip()
@@ -376,7 +401,8 @@ class DispatcherLoop:
             )
             return False
         _, _, max_project_workers = self._effective_limits()
-        if self._project_running_task_count(summary.id) >= max_project_workers:
+        effective_proj_cap = self._project_auto_workers_cap(summary.id, max_project_workers)
+        if self._project_running_task_count(summary.id) >= effective_proj_cap:
             self._log_changed(
                 f"{skip_scope}:max_project_workers",
                 logging.INFO,

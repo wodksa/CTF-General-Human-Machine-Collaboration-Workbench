@@ -196,3 +196,31 @@ def test_workbench_limits_compliance_flag_loop_and_warroom(tmp_path: Path, monke
         assert wpr.status_code == 200
         assert "CustomWP EasyWeb" in wpr.json()["markdown"]
         assert "CISCN{real_flag_2026}" in wpr.json()["markdown"]
+
+        # 7. Auto-tune automatically classifies Pwn vs Web without manual fast/heavy tiers
+        pwn_proj = client.post(
+            "/projects",
+            json={"title": "StackPwn", "origin": "nc 10.0.0.5 9999 with libc elf", "goal": "Get flag"},
+        ).json()
+        pwn_id = pwn_proj["project"]["id"]
+        tr = client.post(f"/ciscn/projects/{pwn_id}/auto-tune", json={"use_llm": False})
+        assert tr.status_code == 200
+        td = tr.json()
+        assert td["verdict"]["track"] == "pwn"
+        assert td["verdict"]["recommended_thinking"] == "xhigh"
+        assert td["meta"]["auto_workers"] == 3
+
+        # 8. Raw AI session JSONL download endpoint (mock container lookup so host Docker state never leaks into test)
+        monkeypatch.setattr("cairn.server.routers.workbench._extract_raw_session_jsonl", lambda _pid: ("", 0))
+        chk = client.get(f"/ciscn/projects/{pid}/session-jsonl?check=true")
+        assert chk.status_code == 200
+        assert chk.json()["available"] is False
+        monkeypatch.setattr(
+            "cairn.server.routers.workbench._extract_raw_session_jsonl",
+            lambda _pid: ('{"type":"session","id":"s1"}\n{"type":"message","role":"assistant"}\n', 1),
+        )
+        dl = client.get(f"/ciscn/projects/{pid}/session-jsonl")
+        assert dl.status_code == 200
+        assert '"type":"session"' in dl.text
+        assert "_session.jsonl" in dl.headers["content-disposition"]
+
