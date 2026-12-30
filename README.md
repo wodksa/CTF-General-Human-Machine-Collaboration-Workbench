@@ -45,7 +45,7 @@
 │   │       ├── routers/         # ciscn.py / workbench.py (大屏、并发、赛事、Flag、WP) / terminal.py (PTY)
 │   │       ├── platforms/       # ctfd.py / gzctf.py / cdp_adapter.py / manager.py (合规锁)
 │   │       └── static/          # 汉化主界面 index.html + workbench.js + 离线 vendor/ (含 xterm.js)
-│   └── tests/                   # 101 项自动化单元测试（含公平调度、合规锁、Flag 闭环、WP 模板）
+│   └── tests/                   # 103 项自动化单元测试（含公平调度、合规锁、Flag 闭环、WP 模板、模型拉取）
 ├── docker/                      # 分阶段构建 Worker 容器镜像（基础 -> agent-browser -> Web/Pwn）
 ├── configs/
 │   ├── tracks/                  # 全赛道策略指引（web / pwn / crypto / reverse / misc / ai）

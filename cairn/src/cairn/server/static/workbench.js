@@ -332,6 +332,7 @@ window.workbenchMixin = function workbenchMixin() {
     // ── Unified 4-Tab Settings Center ──
     async openSettingsCenter(tab = 'perf') {
       this.settingsTab = tab;
+      this.providerFetchStatus = null;
       this.showSettingsCenter = true;
       const comp0 = this.activeCompetitionObj();
       if (comp0 && comp0.id) this.editCompetition(comp0);

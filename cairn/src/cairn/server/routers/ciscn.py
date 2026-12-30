@@ -1,19 +1,22 @@
 from __future__ import annotations
 
 import io
+import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
 import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlparse
 
 import docker
+import requests
 from docker.errors import DockerException, NotFound
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
@@ -861,6 +864,12 @@ class AIProviderIn(BaseModel):
 class FetchModelsIn(BaseModel):
     base_url: str
     api_key: str
+    provider_api: str = "openai-completions"
+
+
+class ProviderFetchOverrideIn(BaseModel):
+    base_url: str | None = None
+    provider_api: str | None = None
 
 
 class ProjectModelSetIn(BaseModel):
@@ -921,57 +930,227 @@ def _mask_key(key: str) -> str:
     return f"{key[:6]}...{key[-4:]}"
 
 
-def _fetch_remote_models(base_url: str, api_key: str) -> list[str]:
+_LOCAL_PROXY_CACHE: tuple[float, str | None] = (0.0, None)
+
+
+def _is_private_or_local_url(url: str) -> bool:
+    try:
+        host = (urlparse(url).hostname or "").strip().lower()
+    except Exception:
+        return False
+    if not host:
+        return False
+    if host in ("localhost", "localhost.localdomain") or host.endswith((".local", ".lan", ".internal")):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved
+    except ValueError:
+        return False
+
+
+def _detect_local_proxy() -> str | None:
+    global _LOCAL_PROXY_CACHE
+    for env_key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        val = (os.environ.get(env_key) or "").strip()
+        if val:
+            return val
+    now = _time.monotonic()
+    if (now - _LOCAL_PROXY_CACHE[0]) < 15.0:
+        return _LOCAL_PROXY_CACHE[1]
+    found: str | None = None
+    for port in (7897, 7890, 10809, 10808, 7891):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.08):
+                found = f"http://127.0.0.1:{port}"
+                break
+        except OSError:
+            continue
+    _LOCAL_PROXY_CACHE = (now, found)
+    return found
+
+
+def _resilient_ai_http(
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str],
+    json_body: dict[str, Any] | None = None,
+    timeout: float = 15.0,
+    race_routes: bool = False,
+) -> requests.Response:
+    """Perform an outbound LLM API request with automatic local proxy acceleration
+    (for public endpoints when a local proxy such as Clash/Mihomo is active) and clean
+    direct fallback, while NEVER proxying localhost/LAN/private target addresses.
+    When race_routes=True (for idempotent GET /models), proxy and direct routes race
+    concurrently and the first 2xx/401/403 response wins immediately."""
+    is_local = _is_private_or_local_url(url)
+    proxy_url = None if is_local else _detect_local_proxy()
+
+    def _single(proxies: dict[str, str] | None, req_timeout: float) -> requests.Response:
+        sess = requests.Session()
+        sess.trust_env = False
+        try:
+            return sess.request(
+                method=method,
+                url=url,
+                headers=headers,
+                json=json_body,
+                proxies=proxies,
+                timeout=(min(6.0, req_timeout), req_timeout),
+            )
+        finally:
+            sess.close()
+
+    if race_routes and proxy_url and method.upper() == "GET":
+        from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
+        pool = ThreadPoolExecutor(max_workers=4)
+        pending: dict[Any, str] = {}
+        proxy_dict = {"http": proxy_url, "https": proxy_url}
+        pending[pool.submit(_single, proxy_dict, min(timeout, 9.0))] = "proxy"
+        pending[pool.submit(_single, None, min(timeout, 9.0))] = "direct"
+        proxy_retries_left = 2
+        deadline = _time.monotonic() + max(14.0, timeout + 6.0)
+        last_exc_r: Exception | None = None
+        last_resp_r: requests.Response | None = None
+        try:
+            while pending:
+                remaining = deadline - _time.monotonic()
+                if remaining <= 0:
+                    break
+                done, _ = wait(list(pending.keys()), timeout=remaining, return_when=FIRST_COMPLETED)
+                if not done:
+                    break
+                for fut in done:
+                    kind = pending.pop(fut, "other")
+                    try:
+                        resp = fut.result()
+                        last_resp_r = resp
+                        if resp.status_code == 200 or resp.status_code in (401, 403):
+                            return resp
+                    except requests.RequestException as exc:
+                        last_exc_r = exc
+                    # Never wait for a slow direct DNS lookup when proxy hit a transient SSL/5xx blip —
+                    # immediately fire the next proxy attempt while direct keeps racing in background!
+                    if kind == "proxy" and proxy_retries_left > 0:
+                        proxy_retries_left -= 1
+                        pending[pool.submit(_single, proxy_dict, min(timeout, 9.0))] = "proxy"
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        if last_resp_r is not None:
+            return last_resp_r
+        if last_exc_r is not None:
+            raise last_exc_r
+        raise requests.Timeout(f"Request to {url} timed out after racing proxy & direct routes")
+
+    attempts: list[tuple[str, dict[str, str] | None, float]] = []
+    if is_local:
+        attempts.append(("local_direct", None, timeout))
+    elif proxy_url:
+        # When a local proxy is active, retry proxy once before falling back to direct
+        # (avoids stalling on slow VM NAT DNS when a single proxy connection drops TLS)
+        attempts.append((f"proxy1({proxy_url})", {"http": proxy_url, "https": proxy_url}, min(timeout, 22.0)))
+        attempts.append((f"proxy2({proxy_url})", {"http": proxy_url, "https": proxy_url}, min(timeout, 22.0)))
+        attempts.append(("direct", None, min(timeout, 15.0)))
+    else:
+        attempts.append(("direct", None, timeout))
+        attempts.append(("direct_retry", None, timeout))
+
+    last_exc: Exception | None = None
+    last_resp: requests.Response | None = None
+    for idx, (_route_name, proxies, req_timeout) in enumerate(attempts):
+        try:
+            resp = _single(proxies, req_timeout)
+            last_resp = resp
+            # Retry alternate route on transient upstream gateway errors
+            if resp.status_code in (502, 503, 504) and idx + 1 < len(attempts):
+                _time.sleep(0.35)
+                continue
+            return resp
+        except requests.RequestException as exc:
+            last_exc = exc
+            if idx + 1 < len(attempts):
+                _time.sleep(0.35)
+
+    if last_resp is not None:
+        return last_resp
+    assert last_exc is not None
+    raise last_exc
+
+
+def _extract_model_ids_from_payload(payload: Any) -> list[str]:
+    ids: list[str] = []
+    items: list[Any] = []
+    if isinstance(payload, dict):
+        if isinstance(payload.get("data"), list):
+            items = payload["data"]
+        elif isinstance(payload.get("models"), list):
+            items = payload["models"]
+    elif isinstance(payload, list):
+        items = payload
+
+    for item in items:
+        if isinstance(item, dict):
+            raw = item.get("id") or item.get("name") or item.get("model")
+            if raw:
+                val = str(raw).strip()
+                if val.startswith("models/"):
+                    val = val[len("models/"):]
+                if val:
+                    ids.append(val)
+        elif isinstance(item, str) and item.strip():
+            ids.append(item.strip())
+    return sorted(set(ids))
+
+
+def _fetch_remote_models(base_url: str, api_key: str, provider_api: str = "openai-completions") -> list[str]:
     clean_base = base_url.strip().rstrip("/")
     if not clean_base:
         raise HTTPException(400, "Base URL 不能为空")
-    url = f"{clean_base}/models" if clean_base.endswith("/v1") or "/v1/" in clean_base else f"{clean_base}/v1/models"
-    # Try direct /models first if user already supplied versioned path, fallback to /v1/models
+    if not re.match(r"^https?://", clean_base, re.I):
+        raise HTTPException(400, "Base URL 必须以 http:// 或 https:// 开头")
+    clean_key = api_key.strip()
+    if not clean_key:
+        raise HTTPException(400, "API Key 不能为空")
+
     candidates = [f"{clean_base}/models"]
-    if not clean_base.endswith("/v1"):
+    if not clean_base.endswith(("/v1", "/v1beta")):
         candidates.append(f"{clean_base}/v1/models")
+
+    headers = {
+        "Authorization": f"Bearer {clean_key}",
+        "Accept": "application/json",
+        "User-Agent": "Cairn-CTF/2.0",
+    }
+    if "anthropic" in (provider_api or "").lower():
+        headers["x-api-key"] = clean_key
+        headers["anthropic-version"] = "2023-06-01"
 
     last_err = ""
     for endpoint in candidates:
-        for attempt in range(2):
-            req = _urlreq.Request(
-                endpoint,
-                headers={
-                    "Authorization": f"Bearer {api_key.strip()}",
-                    "Accept": "application/json",
-                    "User-Agent": "Cairn-CISCN/1.0",
-                },
-                method="GET",
-            )
+        try:
+            resp = _resilient_ai_http("GET", endpoint, headers=headers, timeout=12.0, race_routes=True)
+        except requests.RequestException as exc:
+            last_err = f"无法连接 {endpoint}: {exc}"
+            continue
+
+        if resp.status_code in (401, 403):
+            body_preview = resp.text.strip()[:220]
+            raise HTTPException(400, f"API Key 鉴权失败 (HTTP {resp.status_code}): {body_preview}")
+        if resp.status_code == 200:
             try:
-                with _urlreq.urlopen(req, timeout=20) as resp:
-                    raw = resp.read().decode("utf-8", errors="replace")
-                    payload = json.loads(raw)
-                    ids: list[str] = []
-                    if isinstance(payload, dict) and isinstance(payload.get("data"), list):
-                        for item in payload["data"]:
-                            if isinstance(item, dict) and item.get("id"):
-                                ids.append(str(item["id"]))
-                            elif isinstance(item, str):
-                                ids.append(item)
-                    elif isinstance(payload, list):
-                        for item in payload:
-                            if isinstance(item, dict) and item.get("id"):
-                                ids.append(str(item["id"]))
-                            elif isinstance(item, str):
-                                ids.append(item)
-                    if ids:
-                        return sorted(set(ids))
-                    last_err = f"{endpoint} returned empty model list"
-            except _urlerr.HTTPError as exc:
-                body = exc.read().decode("utf-8", errors="replace")[:200]
-                last_err = f"HTTP {exc.code} from {endpoint}: {body}"
-                if exc.code in (401, 403):
-                    raise HTTPException(400, f"API Key 鉴权失败 ({exc.code}): {body}")
-                break
-            except Exception as exc:
-                last_err = f"{endpoint}: {exc}"
-                _time.sleep(0.5)
+                payload = resp.json()
+            except ValueError:
+                last_err = f"{endpoint} 返回非 JSON 内容：{resp.text.strip()[:160]}"
+                continue
+            ids = _extract_model_ids_from_payload(payload)
+            if ids:
+                return ids
+            last_err = f"{endpoint} 返回的模型列表为空（可尝试手动追加模型 ID）"
+            continue
+        last_err = f"HTTP {resp.status_code} ({endpoint}): {resp.text.strip()[:200]}"
+
     raise HTTPException(502, f"获取模型列表失败：{last_err}")
 
 
@@ -1030,7 +1209,7 @@ def upsert_ai_provider(body: AIProviderIn):
     data["providers"] = providers
     if body.set_default or not data.get("default_provider_id"):
         data["default_provider_id"] = pid
-        if entry["models"] and not data.get("default_model"):
+        if entry["models"] and (not data.get("default_model") or data.get("default_model") not in entry["models"]):
             data["default_model"] = entry["models"][0]
     _save_ai_profiles(data)
     return {
@@ -1052,25 +1231,36 @@ def delete_ai_provider(provider_id: str):
     data["providers"] = providers
     if data.get("default_provider_id") == provider_id:
         data["default_provider_id"] = providers[0]["id"] if providers else ""
+        first_models = (providers[0].get("models") or []) if providers else []
+        data["default_model"] = first_models[0] if first_models else ""
+    if data.get("triage_provider_id") == provider_id:
+        data["triage_provider_id"] = data.get("default_provider_id", "")
+        data["triage_model"] = data.get("default_model", "")
     _save_ai_profiles(data)
 
 
 @router.post("/ai/fetch-models")
 def fetch_models_adhoc(body: FetchModelsIn):
-    models = _fetch_remote_models(body.base_url, body.api_key)
+    models = _fetch_remote_models(body.base_url, body.api_key, body.provider_api)
     return {"models": models, "count": len(models)}
 
 
 @router.post("/ai/providers/{provider_id}/fetch-models")
-def fetch_models_for_provider(provider_id: str):
+def fetch_models_for_provider(
+    provider_id: str,
+    override: ProviderFetchOverrideIn | None = Body(default=None),
+):
     data = _load_ai_profiles()
     providers = list(data.get("providers") or [])
     target = next((p for p in providers if p.get("id") == provider_id), None)
     if not target:
         raise HTTPException(404, "Provider not found")
-    models = _fetch_remote_models(str(target.get("base_url") or ""), str(target.get("api_key") or ""))
+    base_url = (override.base_url if override and override.base_url else str(target.get("base_url") or "")).strip()
+    prov_api = (override.provider_api if override and override.provider_api else str(target.get("provider_api") or "openai-completions")).strip()
+    models = _fetch_remote_models(base_url, str(target.get("api_key") or ""), prov_api)
     target["models"] = models
-    _save_ai_profiles(data)
+    if not override or not override.base_url:
+        _save_ai_profiles(data)
     return {"provider_id": provider_id, "models": models, "count": len(models)}
 
 
@@ -1233,7 +1423,7 @@ def _extract_json_obj(raw_text: str) -> dict[str, Any]:
     raise ValueError(f"模型未返回合法 JSON: {cleaned[:200]}")
 
 
-def _call_triage_llm(provider: dict[str, Any], model: str, user_prompt: str) -> str:
+def _call_triage_llm(provider: dict[str, Any], model: str, user_prompt: str, *, timeout: float = 20.0) -> str:
     base_url = str(provider.get("base_url") or "").strip().rstrip("/")
     api_key = str(provider.get("api_key") or "").strip()
     api_type = str(provider.get("provider_api") or "openai-completions").strip()
@@ -1274,15 +1464,16 @@ def _call_triage_llm(provider: dict[str, Any], model: str, user_prompt: str) -> 
             ],
         }
 
-    req = _urlreq.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
     try:
-        with _urlreq.urlopen(req, timeout=35) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
-    except _urlerr.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:300]
-        raise HTTPException(502, f"决策器模型调用失败 (HTTP {exc.code}): {detail}") from exc
+        resp = _resilient_ai_http("POST", url, headers=headers, json_body=payload, timeout=timeout)
     except Exception as exc:
         raise HTTPException(502, f"决策器模型请求异常: {exc}") from exc
+    if not (200 <= resp.status_code < 300):
+        raise HTTPException(502, f"决策器模型调用失败 (HTTP {resp.status_code}): {resp.text[:300]}")
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise HTTPException(502, f"决策器模型返回非 JSON: {resp.text[:200]}") from exc
 
     if "anthropic" in api_type:
         parts = [b.get("text", "") for b in (data.get("content") or []) if isinstance(b, dict) and b.get("type") == "text"]

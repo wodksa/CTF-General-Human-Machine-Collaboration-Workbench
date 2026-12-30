@@ -16,7 +16,7 @@
 <script src="/static/vendor/cytoscape-elk.js"></script>
 <script src="/static/vendor/xterm.min.js"></script>
 <script src="/static/vendor/xterm-addon-fit.min.js"></script>
-<script src="/static/workbench.js?v=20261230v4"></script>
+<script src="/static/workbench.js?v=20261230v5"></script>
 <script defer src="/static/vendor/alpine.min.js"></script>
 <style>
   [x-cloak] { display: none !important; }
@@ -807,7 +807,7 @@
             <label class="text-[10px] text-slate-400 block mb-1">手动指定赛道（默认自动识别）</label>
             <select x-model="newProject.track" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200">
               <template x-for="t in trackOptions" :key="'adv-t-' + t.value">
-                <option :value="t.value" x-text="t.label"></option>
+                <option :value="t.value" :selected="t.value === newProject.track" x-text="t.label"></option>
               </template>
             </select>
           </div>
@@ -815,7 +815,7 @@
             <label class="text-[10px] text-slate-400 block mb-1">归属赛事</label>
             <select x-model="newProject.competition_id" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200">
               <template x-for="c in (warroom.competitions || [])" :key="'adv-c-' + c.id">
-                <option :value="c.id" x-text="c.name"></option>
+                <option :value="c.id" :selected="c.id === newProject.competition_id" x-text="c.name"></option>
               </template>
             </select>
           </div>
@@ -823,17 +823,22 @@
             <label class="text-[10px] text-slate-400 block mb-1">AI 接口</label>
             <select x-model="newProject.provider_id" @change="onNewProjectProviderChange()" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200">
               <template x-for="prov in aiProviders" :key="'adv-p-' + prov.id">
-                <option :value="prov.id" x-text="prov.name"></option>
+                <option :value="prov.id" :selected="prov.id === newProject.provider_id" x-text="prov.name"></option>
               </template>
             </select>
           </div>
           <div>
             <label class="text-[10px] text-slate-400 block mb-1">执行模型</label>
-            <select x-model="newProject.model" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-slate-200">
-              <template x-for="m in modelsForProvider(newProject.provider_id)" :key="'adv-m-' + m">
-                <option :value="m" x-text="m"></option>
-              </template>
-            </select>
+            <template x-if="modelsForProvider(newProject.provider_id).length > 0">
+              <select x-model="newProject.model" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-slate-200">
+                <template x-for="m in modelsForProvider(newProject.provider_id)" :key="'adv-m-' + m">
+                  <option :value="m" :selected="m === newProject.model" x-text="m"></option>
+                </template>
+              </select>
+            </template>
+            <template x-if="modelsForProvider(newProject.provider_id).length === 0">
+              <input x-model="newProject.model" placeholder="手动输入模型 ID（如 kimi-k3.2-flash）" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-white">
+            </template>
           </div>
         </div>
       </div>
@@ -967,15 +972,25 @@
           </label>
           <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
             <select x-model="triageConfig.provider_id" @change="onTriageProviderChange()" class="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200">
-              <template x-for="prov in aiProviders" :key="'trp-' + prov.id"><option :value="prov.id" x-text="prov.name"></option></template>
+              <template x-for="prov in aiProviders" :key="'trp-' + prov.id">
+                <option :value="prov.id" :selected="prov.id === triageConfig.provider_id" x-text="prov.name"></option>
+              </template>
             </select>
-            <select x-model="triageConfig.model" class="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-200">
-              <template x-for="m in modelsForProvider(triageConfig.provider_id)" :key="'trm-' + m"><option :value="m" x-text="m"></option></template>
-            </select>
+            <template x-if="modelsForProvider(triageConfig.provider_id).length > 0">
+              <select x-model="triageConfig.model" class="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-200">
+                <template x-for="m in modelsForProvider(triageConfig.provider_id)" :key="'trm-' + m">
+                  <option :value="m" :selected="m === triageConfig.model" x-text="m"></option>
+                </template>
+              </select>
+            </template>
+            <template x-if="modelsForProvider(triageConfig.provider_id).length === 0">
+              <input x-model="triageConfig.model" placeholder="输入模型 ID" class="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 font-mono text-white">
+            </template>
             <select x-model="triageConfig.decision_thinking" class="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200">
               <option value="high">思考深度：high</option>
               <option value="xhigh">思考深度：xhigh</option>
               <option value="medium">思考深度：medium</option>
+              <option value="low">思考深度：low</option>
             </select>
             <button type="button" @click="saveTriageConfig()" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold">保存大脑配置</button>
           </div>
@@ -988,19 +1003,29 @@
             <button type="button" @click="resetProviderForm()" class="text-sky-400 hover:underline">+ 新增接口</button>
           </div>
           <template x-for="p in aiProviders" :key="p.id">
-            <div class="rounded-xl border border-slate-800 bg-slate-950/70 p-3 flex flex-wrap items-center justify-between gap-2">
-              <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-2">
-                  <span class="font-bold text-white" x-text="p.name"></span>
-                  <span x-show="p.id === defaultProviderId" class="px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-300 text-[10px]">默认</span>
-                  <span class="text-[10px] font-mono text-slate-400" x-text="`${(p.models || []).length} 个模型`"></span>
+            <div class="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="font-bold text-white" x-text="p.name"></span>
+                    <span x-show="p.id === defaultProviderId" class="px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-300 text-[10px]">默认执行接口</span>
+                    <span class="px-1.5 py-0.2 rounded bg-slate-800 text-slate-400 text-[10px] font-mono" x-text="p.provider_api"></span>
+                    <span class="text-[10px] font-mono text-emerald-400" x-text="`${(p.models || []).length} 个模型`"></span>
+                  </div>
+                  <div class="text-[11px] font-mono text-slate-500 truncate mt-0.5" x-text="`${p.base_url} · ${p.api_key_masked}`"></div>
                 </div>
-                <div class="text-[11px] font-mono text-slate-500 truncate mt-0.5" x-text="`${p.base_url} · ${p.api_key_masked}`"></div>
+                <div class="flex gap-1.5 shrink-0">
+                  <button type="button" @click="refreshProviderModels(p.id)" :disabled="fetchingModels"
+                    class="px-2.5 py-1 rounded-lg bg-slate-800 text-sky-300 hover:bg-slate-700 disabled:opacity-40"
+                    x-text="fetchingProviderId === p.id ? '拉取中...' : '🔄 拉取模型'"></button>
+                  <button type="button" @click="editProvider(p)" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700">编辑</button>
+                  <button type="button" @click="deleteProvider(p.id)" class="px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-300 hover:bg-rose-500/25">删除</button>
+                </div>
               </div>
-              <div class="flex gap-1.5 shrink-0">
-                <button type="button" @click="refreshProviderModels(p.id)" :disabled="fetchingModels" class="px-2.5 py-1 rounded-lg bg-slate-800 text-sky-300 hover:bg-slate-700">拉取模型</button>
-                <button type="button" @click="editProvider(p)" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700">编辑</button>
-                <button type="button" @click="deleteProvider(p.id)" class="px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-300 hover:bg-rose-500/25">删除</button>
+              <div x-show="(p.models || []).length > 0" class="flex flex-wrap gap-1 pt-1 border-t border-slate-800/70">
+                <template x-for="m in (p.models || [])" :key="'pm-' + p.id + '-' + m">
+                  <span class="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700/80 font-mono text-[10px] text-slate-300" x-text="m"></span>
+                </template>
               </div>
             </div>
           </template>
@@ -1008,7 +1033,10 @@
 
         <!-- Add/Edit Provider -->
         <div class="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-3">
-          <div class="font-bold text-slate-200" x-text="providerForm.id ? '编辑接口' : '新增 AI 接口'"></div>
+          <div class="flex items-center justify-between">
+            <span class="font-bold text-slate-200" x-text="providerForm.id ? `编辑接口（${providerForm.name || providerForm.id}）` : '新增 AI 接口'"></span>
+            <button type="button" x-show="providerForm.id" @click="resetProviderForm()" class="text-[11px] text-slate-400 hover:text-white">切换为新增</button>
+          </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <input x-model="providerForm.name" placeholder="配置名称（如：官方/中转站）" class="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white">
             <select x-model="providerForm.provider_api" class="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200">
@@ -1019,21 +1047,46 @@
             <input x-model="providerForm.base_url" placeholder="Base URL（如 https://api.example.com/v1）" class="sm:col-span-2 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 font-mono text-white">
             <div class="sm:col-span-2 flex gap-2">
               <input type="password" x-model="providerForm.api_key" placeholder="API Key (sk-...，编辑留空保留原Key)" class="flex-1 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 font-mono text-white">
-              <button type="button" @click="fetchModelsFromForm()" :disabled="fetchingModels || !providerForm.base_url"
-                class="px-3 py-1.5 rounded-lg bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 font-semibold shrink-0"
-                x-text="fetchingModels ? '拉取中...' : '一键获取模型'"></button>
+              <button type="button" @click="fetchModelsFromForm()" :disabled="fetchingModels || !providerForm.base_url.trim()"
+                class="px-3 py-1.5 rounded-lg bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 hover:bg-indigo-500/30 font-semibold shrink-0 disabled:opacity-40"
+                x-text="fetchingModels && !fetchingProviderId ? '拉取中...' : '🔍 一键获取模型'"></button>
             </div>
           </div>
-          <div class="flex gap-2">
-            <input x-model="customModelInput" @keydown.enter.prevent="addManualModel()" placeholder="手动追加模型 ID（可选）" class="flex-1 px-3 py-1 rounded-lg bg-slate-900 border border-slate-700 font-mono text-xs text-white">
-            <button type="button" @click="addManualModel()" class="px-3 py-1 rounded-lg bg-slate-800 text-slate-300">添加</button>
+
+          <!-- Inline Fetch Status Feedback -->
+          <div x-show="providerFetchStatus" class="rounded-lg px-3 py-2 text-[11px] border"
+            :class="providerFetchStatus?.ok ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300' : 'bg-rose-500/10 border-rose-500/40 text-rose-300'"
+            x-text="providerFetchStatus?.text || ''"></div>
+
+          <!-- Visible Model Chips Preview Inside Form -->
+          <div class="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 space-y-2">
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="text-slate-400" x-text="`当前接口模型列表（${(providerForm.models || []).length} 个）`"></span>
+              <button type="button" x-show="(providerForm.models || []).length > 0" @click="providerForm.models = []" class="text-[10px] text-rose-400 hover:underline">清空列表</button>
+            </div>
+            <div x-show="(providerForm.models || []).length === 0" class="text-[11px] text-slate-500">
+              点击上方「一键获取模型」自动拉取，或在下方手动输入模型 ID 追加
+            </div>
+            <div x-show="(providerForm.models || []).length > 0" class="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+              <template x-for="(m, midx) in (providerForm.models || [])" :key="'pfm-' + m + '-' + midx">
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/35 font-mono text-[11px] text-sky-200">
+                  <span x-text="m"></span>
+                  <button type="button" @click="providerForm.models.splice(midx, 1)" class="text-sky-400 hover:text-rose-400 font-bold">&times;</button>
+                </span>
+              </template>
+            </div>
+            <div class="flex gap-2 pt-1">
+              <input x-model="customModelInput" @keydown.enter.prevent="addManualModel()" placeholder="手动追加模型 ID（例如 kimi-k3.2-flash）" class="flex-1 px-3 py-1 rounded-lg bg-slate-950 border border-slate-700 font-mono text-xs text-white">
+              <button type="button" @click="addManualModel()" class="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200">添加</button>
+            </div>
           </div>
+
           <div class="flex items-center justify-between pt-1">
             <label class="inline-flex items-center gap-2 text-slate-300">
               <input type="checkbox" x-model="providerForm.set_default" class="rounded bg-slate-900 border-slate-700">
               <span>设为默认执行接口</span>
             </label>
-            <button type="button" @click="saveProviderForm()" :disabled="!providerForm.name || !providerForm.base_url"
+            <button type="button" @click="saveProviderForm()" :disabled="!providerForm.name.trim() || !providerForm.base_url.trim()"
               class="px-4 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold disabled:opacity-40">保存接口</button>
           </div>
         </div>
@@ -1174,26 +1227,59 @@
   <div class="panel-dark rounded-2xl shadow-2xl w-full max-w-lg mx-4 p-5 space-y-4" @click.stop>
     <h3 class="text-sm font-bold text-white">切换本题模型（保留全部节点与脚本）</h3>
     <div class="space-y-3">
+      <div class="text-[11px] font-semibold text-sky-300">⚡ 执行层模型（Explore / Bootstrap）</div>
       <div class="grid grid-cols-2 gap-2">
         <select x-model="switchModelForm.provider_id" @change="onSwitchProviderChange()" class="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200">
-          <template x-for="prov in aiProviders" :key="'swp-' + prov.id"><option :value="prov.id" x-text="prov.name"></option></template>
+          <template x-for="prov in aiProviders" :key="'swp-' + prov.id">
+            <option :value="prov.id" :selected="prov.id === switchModelForm.provider_id" x-text="prov.name"></option>
+          </template>
         </select>
-        <select x-model="switchModelForm.model" class="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-200">
-          <template x-for="m in modelsForProvider(switchModelForm.provider_id)" :key="'swm-' + m"><option :value="m" x-text="m"></option></template>
-        </select>
+        <template x-if="modelsForProvider(switchModelForm.provider_id).length > 0">
+          <select x-model="switchModelForm.model" class="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-200">
+            <template x-for="m in modelsForProvider(switchModelForm.provider_id)" :key="'swm-' + m">
+              <option :value="m" :selected="m === switchModelForm.model" x-text="m"></option>
+            </template>
+          </select>
+        </template>
+        <template x-if="modelsForProvider(switchModelForm.provider_id).length === 0">
+          <input x-model="switchModelForm.model" placeholder="输入执行模型 ID" class="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 font-mono text-white">
+        </template>
       </div>
       <select x-model="switchModelForm.thinking" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200">
-        <option value="auto">思考深度：自动</option>
+        <option value="auto">执行思考深度：自动</option>
         <option value="medium">medium</option>
         <option value="high">high</option>
         <option value="xhigh">xhigh</option>
         <option value="off">off</option>
       </select>
+
+      <div class="pt-2 border-t border-slate-800 space-y-2">
+        <div class="text-[11px] font-semibold text-amber-300">🧠 本题决策层覆盖（默认跟随全局大脑）</div>
+        <div class="grid grid-cols-2 gap-2">
+          <select x-model="switchModelForm.decision_provider_id" @change="onSwitchDecisionProviderChange()" class="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200">
+            <option value="">跟随全局决策大脑</option>
+            <template x-for="prov in aiProviders" :key="'swdp-' + prov.id">
+              <option :value="prov.id" :selected="prov.id === switchModelForm.decision_provider_id" x-text="prov.name"></option>
+            </template>
+          </select>
+          <template x-if="switchModelForm.decision_provider_id && modelsForProvider(switchModelForm.decision_provider_id).length > 0">
+            <select x-model="switchModelForm.decision_model" class="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-200">
+              <template x-for="m in modelsForProvider(switchModelForm.decision_provider_id)" :key="'swdm-' + m">
+                <option :value="m" :selected="m === switchModelForm.decision_model" x-text="m"></option>
+              </template>
+            </select>
+          </template>
+          <template x-if="!switchModelForm.decision_provider_id">
+            <div class="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 font-mono text-[11px] text-slate-400 truncate" x-text="`全局：${triageConfig.model || '自动'}`"></div>
+          </template>
+        </div>
+      </div>
+
       <label class="flex items-center gap-2 text-slate-300"><input type="checkbox" x-model="switchModelForm.restart_if_running"> 立即用新模型接续解题</label>
     </div>
     <div class="flex justify-end gap-2">
       <button type="button" @click="showSwitchModelModal = false" class="px-4 py-1.5 rounded-xl bg-slate-800 text-slate-300">取消</button>
-      <button type="button" @click="applySwitchProjectModel()" :disabled="switchingModel" class="px-4 py-1.5 rounded-xl bg-sky-500 text-slate-950 font-bold">确认切换</button>
+      <button type="button" @click="applySwitchProjectModel()" :disabled="switchingModel || !switchModelForm.provider_id || !switchModelForm.model" class="px-4 py-1.5 rounded-xl bg-sky-500 text-slate-950 font-bold disabled:opacity-40" x-text="switchingModel ? '切换中...' : '确认切换'"></button>
     </div>
   </div>
 </div>
@@ -1212,12 +1298,26 @@
       <div class="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 text-amber-200 whitespace-pre-wrap" x-text="activeHumanReq?.needed_info || ''"></div>
       <textarea x-model="humanReplyForm.new_origin" rows="2" placeholder="如靶机过期换了新地址，直接改这里..." class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 font-mono text-white"></textarea>
       <textarea x-model="humanReplyForm.reply" rows="2" placeholder="补充回复给 AI（新链接、验证码、线索）..." class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white"></textarea>
+      <div>
+        <label class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 cursor-pointer text-xs">
+          <span x-text="humanReplyFiles.length ? `📎 已选 ${humanReplyFiles.length} 个补传附件` : '📎 补传缺失附件 / libc（可选）'"></span>
+          <input type="file" multiple class="hidden" @change="onHumanReplyFilesSelected($event)">
+        </label>
+        <div x-show="humanReplyFiles.length > 0" class="mt-1.5 flex flex-wrap gap-1.5">
+          <template x-for="(f, idx) in humanReplyFiles" :key="'hrf-' + f.name + idx">
+            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 font-mono text-[10px] text-slate-200">
+              <span x-text="f.name"></span>
+              <button type="button" @click="humanReplyFiles.splice(idx, 1)" class="text-slate-400 hover:text-rose-400">&times;</button>
+            </span>
+          </template>
+        </div>
+      </div>
     </div>
     <div class="px-5 py-3 bg-slate-900 border-t border-slate-800 flex justify-between">
       <button type="button" @click="dismissHumanRequest()" class="text-slate-400 hover:text-rose-400">忽略</button>
       <div class="flex gap-2">
         <button type="button" @click="snoozeHumanModal()" class="px-3.5 py-1.5 rounded-xl bg-slate-800 text-slate-300">稍后</button>
-        <button type="button" @click="submitHumanReply()" :disabled="submittingHumanReply" class="px-4 py-1.5 rounded-xl bg-emerald-500 text-slate-950 font-bold">提交并恢复 AI</button>
+        <button type="button" @click="submitHumanReply()" :disabled="submittingHumanReply" class="px-4 py-1.5 rounded-xl bg-emerald-500 text-slate-950 font-bold" x-text="submittingHumanReply ? '提交中...' : '提交并恢复 AI'"></button>
       </div>
     </div>
   </div>
@@ -1363,9 +1463,9 @@
     <div class="px-3 py-2 bg-slate-900/90 border-b border-slate-800 flex items-center gap-2 shrink-0">
       <span class="h-2 w-2 rounded-full" :class="terminalStatus === 'connected' ? 'bg-emerald-400' : (terminalStatus === 'connecting' ? 'bg-amber-400 animate-pulse' : 'bg-rose-400')"></span>
       <select x-model="terminalTarget" @change="connectWebTerminal()" class="flex-1 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-200">
-        <option value="host">🖥️ Kali 宿主机终端 (/bin/bash)</option>
+        <option value="host" :selected="terminalTarget === 'host'">🖥️ Kali 宿主机终端 (/bin/bash)</option>
         <template x-for="p in projects" :key="'term-p-' + p.id">
-          <option :value="p.id" x-text="`🐳 独立容器：${p.title} (${p.id}) — /home/kali/workspace`"></option>
+          <option :value="p.id" :selected="p.id === terminalTarget" x-text="`🐳 独立容器：${p.title} (${p.id}) — /home/kali/workspace`"></option>
         </template>
       </select>
       <button type="button" @click="connectWebTerminal()" class="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-bold">重连</button>
@@ -1383,9 +1483,10 @@
   x-transition:leave="transition ease-in duration-150"
   x-transition:leave-start="opacity-100"
   x-transition:leave-end="opacity-0 translate-y-2"
-  class="fixed bottom-5 right-5 z-[95] px-4 py-2.5 rounded-xl shadow-2xl text-xs font-semibold border"
+  class="fixed bottom-5 right-5 z-[95] max-w-md px-4 py-2.5 rounded-xl shadow-2xl text-xs font-semibold border flex items-center gap-3"
   :class="toast.type === 'error' ? 'bg-rose-950 border-rose-500/60 text-rose-200' : 'bg-slate-900 border-sky-500/50 text-sky-100'">
-  <span x-text="toast.message"></span>
+  <span class="break-words" x-text="toast.message"></span>
+  <button type="button" @click="toast.show = false" class="opacity-70 hover:opacity-100 shrink-0">✕</button>
 </div>
 
 <script>
@@ -1436,6 +1537,9 @@ function cairnApp() {
     yamlPreviewText: '',
     yamlPreviewHtml: '',
     toast: { show: false, message: '', type: 'info' },
+    _toastTimer: null,
+    fetchingProviderId: '',
+    providerFetchStatus: null,
     replay: {
       active: false,
       playing: false,
@@ -1520,15 +1624,27 @@ function cairnApp() {
     },
 
     async api(method, path, body) {
-      const opts = { method, headers: { 'Content-Type': 'application/json' } };
-      if (body) opts.body = JSON.stringify(body);
+      const opts = { method, headers: {} };
+      if (body !== undefined) {
+        opts.headers['Content-Type'] = 'application/json';
+        opts.body = JSON.stringify(body);
+      }
       const r = await fetch(path, opts);
       if (r.status === 204) return null;
-      const data = await r.json();
+      const rawText = await r.text();
+      let data = null;
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = null;
+        }
+      }
       if (!r.ok) {
         let msg = `HTTP ${r.status}`;
-        if (typeof data.detail === 'string') msg = data.detail;
-        else if (Array.isArray(data.detail)) msg = data.detail.map(e => e.msg).join('; ');
+        if (data && typeof data.detail === 'string') msg = data.detail;
+        else if (data && Array.isArray(data.detail)) msg = data.detail.map(e => e.msg || JSON.stringify(e)).join('; ');
+        else if (rawText) msg = `HTTP ${r.status}: ${rawText.slice(0, 220)}`;
         throw new Error(msg);
       }
       return data;
@@ -1549,8 +1665,16 @@ function cairnApp() {
     },
 
     showToast(msg, type = 'info') {
-      this.toast = { show: true, message: msg, type };
-      setTimeout(() => this.toast.show = false, 3000);
+      if (this._toastTimer) {
+        clearTimeout(this._toastTimer);
+        this._toastTimer = null;
+      }
+      this.toast = { show: true, message: String(msg || ''), type };
+      const ms = type === 'error' ? 7500 : 3500;
+      this._toastTimer = setTimeout(() => {
+        this.toast.show = false;
+        this._toastTimer = null;
+      }, ms);
     },
 
     cloneData(value) {
@@ -1936,6 +2060,7 @@ function cairnApp() {
         } else {
           await this.loadProjects();
         }
+        await this.loadWarroom(true);
         this.showToast(`已删除 ${projectId}`);
       } catch (e) {
         this.showToast(e.message, 'error');
@@ -2003,7 +2128,8 @@ function cairnApp() {
     },
 
     async stopAllActiveProjects() {
-      const activeProjects = this.projects.filter(project => project.status === 'active');
+      const activeProjects = (this.view !== 'graph' ? this.cockpitAllCompProjects() : this.projects)
+        .filter(project => project.status === 'active');
       if (activeProjects.length === 0 || this.isStoppingAllProjects) return;
       this.isStoppingAllProjects = true;
       try {
@@ -2011,6 +2137,7 @@ function cairnApp() {
           activeProjects.map(project => this.setProjectStatus(project.id, 'stopped', { reload: false, toast: false }))
         );
         await this.loadProjects();
+        await this.loadWarroom(true);
         const successCount = results.filter(result => result.status === 'fulfilled').length;
         const failureCount = results.length - successCount;
         if (failureCount === 0) {
@@ -2058,6 +2185,7 @@ function cairnApp() {
         this.showRenameModal = false;
         this.renameForm = { projectId: '', originalTitle: '', title: '' };
         await this.loadProjects();
+        await this.loadWarroom(true);
         this.showToast('项目已重命名');
       } catch (e) {
         this.showToast(e.message, 'error');
@@ -2425,6 +2553,7 @@ function cairnApp() {
         this.showReopenModal = false;
         this.reopenForm = { projectId: '', projectTitle: '', description: '' };
         await this.loadProjects();
+        await this.loadWarroom(true);
         if (this.selectedProjectId === projectId && this.view === 'graph') {
           await this.loadProject(projectId);
           this.updateGraph();
@@ -2460,6 +2589,10 @@ function cairnApp() {
       this.wpText = '';
       this.liveLogs = { container_name: '', container_status: 'not_created', dispatcher_lines: [], trace_events: [] };
       await this.loadProject(id);
+      if (!this.project) {
+        this.backToList();
+        return;
+      }
       this.loadAttachments(id);
       this.loadProjectModel(id);
       this.loadLiveLogs(id, true);
@@ -4109,6 +4242,7 @@ function cairnApp() {
         set_default: this.aiProviders.length === 0,
       };
       this.customModelInput = '';
+      this.providerFetchStatus = null;
     },
 
     editProvider(p) {
@@ -4122,6 +4256,7 @@ function cairnApp() {
         set_default: p.id === this.defaultProviderId,
       };
       this.customModelInput = '';
+      this.providerFetchStatus = null;
     },
 
     addManualModel() {
@@ -4136,21 +4271,35 @@ function cairnApp() {
     async fetchModelsFromForm() {
       if (this.fetchingModels) return;
       this.fetchingModels = true;
+      this.fetchingProviderId = '';
+      this.providerFetchStatus = { ok: true, text: '⏳ 正在向接口拉取可用模型列表，请稍候...' };
       try {
         let res;
         if (this.providerForm.id && !this.providerForm.api_key.trim()) {
-          res = await this.api('POST', `/ciscn/ai/providers/${encodeURIComponent(this.providerForm.id)}/fetch-models`);
+          res = await this.api('POST', `/ciscn/ai/providers/${encodeURIComponent(this.providerForm.id)}/fetch-models`, {
+            base_url: (this.providerForm.base_url || '').trim() || null,
+            provider_api: this.providerForm.provider_api || null,
+          });
         } else {
           if (!this.providerForm.api_key.trim()) throw new Error('请先输入 API Key');
           res = await this.api('POST', '/ciscn/ai/fetch-models', {
             base_url: this.providerForm.base_url,
             api_key: this.providerForm.api_key,
+            provider_api: this.providerForm.provider_api || 'openai-completions',
           });
         }
         const fetched = res?.models || [];
-        this.providerForm.models = fetched;
+        this.providerForm.models = [...fetched];
+        if (this.providerForm.id) {
+          await this.loadAiProviders();
+        }
+        this.providerFetchStatus = {
+          ok: true,
+          text: `✅ 成功拉取 ${fetched.length} 个模型！${this.providerForm.id ? '已刷新下方列表，如需保存其他修改请点「保存接口」。' : '请点击下方「保存接口」写入配置。'}`,
+        };
         this.showToast(`成功获取到 ${fetched.length} 个模型`);
       } catch (e) {
+        this.providerFetchStatus = { ok: false, text: `❌ ${e.message}` };
         this.showToast(e.message, 'error');
       } finally {
         this.fetchingModels = false;
@@ -4160,11 +4309,13 @@ function cairnApp() {
     async refreshProviderModels(providerId) {
       if (!providerId || this.fetchingModels) return;
       this.fetchingModels = true;
+      this.fetchingProviderId = providerId;
       try {
         const res = await this.api('POST', `/ciscn/ai/providers/${encodeURIComponent(providerId)}/fetch-models`);
         await this.loadAiProviders();
         if (this.providerForm.id === providerId) {
           this.providerForm.models = [...(res?.models || [])];
+          this.providerFetchStatus = { ok: true, text: `✅ 已刷新 ${res?.count || 0} 个模型` };
         }
         if (this.newProject.provider_id === providerId && res?.models?.length && !res.models.includes(this.newProject.model)) {
           this.newProject.model = res.models[0];
@@ -4177,6 +4328,7 @@ function cairnApp() {
         this.showToast(e.message, 'error');
       } finally {
         this.fetchingModels = false;
+        this.fetchingProviderId = '';
       }
     },
 
@@ -4185,8 +4337,10 @@ function cairnApp() {
         const saved = await this.api('POST', '/ciscn/ai/providers', this.providerForm);
         await this.loadAiProviders();
         this.editProvider(saved);
+        this.providerFetchStatus = { ok: true, text: `✅ 已保存接口「${saved.name}」（共 ${(saved.models || []).length} 个模型）` };
         this.showToast(`已保存接口配置：${saved.name}`);
       } catch (e) {
+        this.providerFetchStatus = { ok: false, text: `❌ 保存失败：${e.message}` };
         this.showToast(e.message, 'error');
       }
     },
@@ -4363,7 +4517,6 @@ function cairnApp() {
         const res = await this.api('GET', '/ciscn/human-requests');
         const list = res?.pending || [];
         this.humanRequests = list;
-        document.title = list.length > 0 ? `【AI求助(${list.length})】Cairn · 探索引擎` : 'Cairn · 探索引擎';
         if (list.length > 0 && !this.showHumanModal) {
           const fresh = list.find(item => !this.snoozedHumanKeys[`${item.project_id}:${item.created_at}`]);
           if (fresh) {
@@ -4406,6 +4559,7 @@ function cairnApp() {
         this.showHumanModal = false;
         this.activeHumanReq = null;
         await this.loadHumanRequests();
+        await this.loadWarroom(true);
         this.showToast('已忽略该求助（项目仍保持暂停）');
       } catch (e) {
         this.showToast(e.message, 'error');
@@ -4438,6 +4592,7 @@ function cairnApp() {
         this.activeHumanReq = null;
         await this.loadHumanRequests();
         await this.loadProjects();
+        await this.loadWarroom(true);
         if (this.selectedProjectId === pid && this.view === 'graph') {
           await this.loadProject(pid);
           this.updateGraph();

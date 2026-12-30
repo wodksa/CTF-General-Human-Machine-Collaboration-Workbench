@@ -224,3 +224,49 @@ def test_workbench_limits_compliance_flag_loop_and_warroom(tmp_path: Path, monke
         assert '"type":"session"' in dl.text
         assert "_session.jsonl" in dl.headers["content-disposition"]
 
+        # 9. Deleting a competition reassigns its projects back to default_ctf (never orphaned!)
+        dr_comp = client.delete(f"/ciscn/competitions/{cid}")
+        assert dr_comp.status_code == 204
+        assert client.get(f"/ciscn/projects/{pid}/meta").json()["competition_id"] == "default_ctf"
+
+        # 10. Deleting a project cleans up sidecar metadata
+        dr_proj = client.delete(f"/projects/{pid}")
+        assert dr_proj.status_code == 204
+        meta_raw = json.loads((tmp_path / "configs" / "project_meta.json").read_text(encoding="utf-8"))
+        assert pid not in meta_raw
+
+
+def test_extract_model_ids_supports_openai_gemini_and_lists() -> None:
+    from cairn.server.routers.ciscn import _extract_model_ids_from_payload
+
+    assert _extract_model_ids_from_payload({"data": [{"id": "b"}, {"id": "a"}]}) == ["a", "b"]
+    assert _extract_model_ids_from_payload({"models": [{"name": "models/gemini-2.5-pro"}]}) == ["gemini-2.5-pro"]
+    assert _extract_model_ids_from_payload(["m2", "m1"]) == ["m1", "m2"]
+
+
+def test_provider_fetch_models_handles_empty_json_body(tmp_path: Path, monkeypatch) -> None:
+    import cairn.server.routers.ciscn as ciscn_mod
+
+    monkeypatch.setattr(ciscn_mod, "CONFIGS_DIR", tmp_path / "configs")
+    monkeypatch.setattr(ciscn_mod, "AI_PROFILES_FILE", tmp_path / "configs" / "ai_profiles.json")
+    monkeypatch.setattr(ciscn_mod, "_fetch_remote_models", lambda base_url, api_key, provider_api="openai-completions": ["m-a", "m-b"])
+
+    with TestClient(app) as client:
+        up = client.post(
+            "/ciscn/ai/providers",
+            json={"name": "TestP", "base_url": "https://api.example.com/v1", "api_key": "sk-test-1234567890", "set_default": True},
+        )
+        assert up.status_code == 200
+        pid = up.json()["id"]
+        # Empty body WITH Content-Type: application/json (exactly what frontend api() sends!)
+        r1 = client.post(f"/ciscn/ai/providers/{pid}/fetch-models", headers={"Content-Type": "application/json"})
+        assert r1.status_code == 200
+        assert r1.json()["models"] == ["m-a", "m-b"]
+        # Explicit override JSON body
+        r2 = client.post(
+            f"/ciscn/ai/providers/{pid}/fetch-models",
+            json={"base_url": "https://api2.example.com/v1", "provider_api": "openai-completions"},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["count"] == 2
+

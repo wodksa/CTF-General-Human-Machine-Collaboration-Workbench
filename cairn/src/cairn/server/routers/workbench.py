@@ -37,7 +37,9 @@ from cairn.server.routers.ciscn import (
     _load_project_models,
     _project_upload_dir,
     _read_container_workspace_file,
+    _resilient_ai_http,
     _safe_label,
+    _save_human_requests,
     _save_project_models,
     generate_writeup as generate_rule_writeup,
 )
@@ -507,6 +509,38 @@ def delete_competition(comp_id: str):
         if store.get("active_competition_id") == comp_id:
             store["active_competition_id"] = comps[0]["id"]
         _save_competitions_store(store)
+        # Reassign projects from deleted competition back to default_ctf so none become orphaned
+        meta_store = _load_project_meta_store()
+        changed = False
+        for _pid, m in meta_store.items():
+            if isinstance(m, dict) and m.get("competition_id") == comp_id:
+                m["competition_id"] = "default_ctf"
+                changed = True
+        if changed:
+            _save_project_meta_store(meta_store)
+
+
+def cleanup_project_sidecar_state(project_id: str) -> None:
+    """Remove sidecar metadata, model override, human requests, and cached WP when a project is deleted."""
+    with _STORE_LOCK:
+        meta_store = _load_project_meta_store()
+        if project_id in meta_store:
+            meta_store.pop(project_id, None)
+            _save_project_meta_store(meta_store)
+    pm = _load_project_models()
+    if project_id in pm:
+        pm.pop(project_id, None)
+        _save_project_models(pm)
+    hr = _load_human_requests()
+    if project_id in hr:
+        hr.pop(project_id, None)
+        _save_human_requests(hr)
+    wp_path = _writeups_dir() / f"{project_id}_WP.md"
+    try:
+        if wp_path.is_file():
+            wp_path.unlink()
+    except OSError:
+        pass
 
 
 @router.get("/projects/{project_id}/meta")
@@ -704,9 +738,10 @@ def _call_wp_llm(provider: dict[str, Any], model: str, system_prompt: str, user_
                 {"role": "user", "content": user_prompt},
             ],
         }
-    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=90) as resp:
-        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    resp = _resilient_ai_http("POST", url, headers=headers, json_body=payload, timeout=25.0)
+    if not (200 <= resp.status_code < 300):
+        raise RuntimeError(f"WP LLM HTTP {resp.status_code}: {resp.text[:200]}")
+    data = resp.json()
     if "anthropic" in api_type:
         parts = [b.get("text", "") for b in (data.get("content") or []) if isinstance(b, dict) and b.get("type") == "text"]
         return "\n".join(parts).strip()
@@ -1244,7 +1279,23 @@ def auto_tune_project(project_id: str, body: AutoTuneIn):
     goal = facts.get("goal", "")
 
     verdict = _heuristic_auto_tune(proj["title"], origin, goal, att_names)
+    if body.force_track and body.force_track.strip().lower() in VALID_TRACKS and body.force_track.strip().lower() != "auto":
+        verdict["track"] = body.force_track.strip().lower()
     source = "heuristic"
+
+    # Immediately persist heuristic baseline (<5ms) so UI track badge & scheduler take effect right away
+    _update_project_meta(
+        project_id,
+        {
+            "track": verdict["track"],
+            "priority": verdict.get("priority", "normal"),
+            "difficulty": verdict["difficulty"],
+            "difficulty_label": verdict["difficulty_label"],
+            "auto_workers": verdict["recommended_workers"],
+            "auto_thinking": verdict["recommended_thinking"],
+            "auto_reason": verdict["reason"][:300],
+        },
+    )
 
     if body.use_llm:
         profiles = _load_ai_profiles()
@@ -1262,7 +1313,7 @@ def auto_tune_project(project_id: str, body: AutoTuneIn):
                 "请自动判断赛道题型、难度并给出最优思考深度与单题并发数。"
             )
             try:
-                raw = _call_triage_llm(prov, model, user_prompt)
+                raw = _call_triage_llm(prov, model, user_prompt, timeout=15.0)
                 parsed = _extract_json_obj(raw)
                 if isinstance(parsed, dict):
                     tr = str(parsed.get("track") or verdict["track"]).strip().lower()

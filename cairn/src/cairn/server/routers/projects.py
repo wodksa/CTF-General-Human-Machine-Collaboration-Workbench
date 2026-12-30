@@ -149,6 +149,12 @@ def delete_project(project_id: str):
     with get_conn() as conn:
         get_project_or_404(conn, project_id)
         conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+    try:
+        from cairn.server.routers.workbench import cleanup_project_sidecar_state
+
+        cleanup_project_sidecar_state(project_id)
+    except Exception:
+        pass
 
 
 @router.put("/projects/{project_id}/title", response_model=ProjectMeta)

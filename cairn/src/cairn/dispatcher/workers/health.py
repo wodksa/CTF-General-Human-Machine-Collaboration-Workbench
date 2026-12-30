@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import ipaddress
+import os
+import socket
 from dataclasses import dataclass
+from urllib.parse import urlparse
 
 import requests
 
@@ -12,6 +16,31 @@ class HealthResult:
     ok: bool
     status: int | None
     detail: str
+
+
+def _auto_fallback_proxies(url: str) -> dict[str, str] | None:
+    if not os.environ.get("CAIRN_CISCN_ROOT"):
+        return None
+    try:
+        host = (urlparse(url).hostname or "").strip().lower()
+    except Exception:
+        return None
+    if not host or host in ("localhost", "api") or host.endswith((".local", ".lan")):
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_loopback or ip.is_private or ip.is_link_local:
+            return None
+    except ValueError:
+        pass
+    for port in (7897, 7890, 10809, 10808):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.06):
+                p = f"http://127.0.0.1:{port}"
+                return {"http": p, "https": p}
+        except OSError:
+            continue
+    return None
 
 
 def http_ping(
@@ -28,10 +57,17 @@ def http_ping(
     status, or a connection/timeout error, is unhealthy. The dispatcher runs this in-process
     instead of shelling a curl into a container.
     """
+    eff_proxies = proxies if proxies is not None else _auto_fallback_proxies(url)
     try:
-        response = requests.post(url, headers=headers, json=json_body, timeout=timeout, proxies=proxies)
+        response = requests.post(url, headers=headers, json=json_body, timeout=timeout, proxies=eff_proxies)
     except requests.RequestException as exc:
-        return HealthResult(ok=False, status=None, detail=_clip(str(exc)))
+        if eff_proxies is not None and proxies is None:
+            try:
+                response = requests.post(url, headers=headers, json=json_body, timeout=timeout, proxies=None)
+            except requests.RequestException as exc2:
+                return HealthResult(ok=False, status=None, detail=_clip(str(exc2)))
+        else:
+            return HealthResult(ok=False, status=None, detail=_clip(str(exc)))
     ok = 200 <= response.status_code < 300
     return HealthResult(ok=ok, status=response.status_code, detail="" if ok else _clip(response.text))
 
