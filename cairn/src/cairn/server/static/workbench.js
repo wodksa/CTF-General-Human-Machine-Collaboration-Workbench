@@ -25,7 +25,7 @@ window.workbenchMixin = function workbenchMixin() {
       live_feed: [],
       stats: { total: 0, active: 0, pending_confirm: 0, solved: 0, working_slots: 0 },
     },
-    activeCompId: 'default_ctf',
+    activeCompId: '',
     cockpitTrackFilter: 'all',
     _seenFlagKeys: {},
     flagBusyId: '',

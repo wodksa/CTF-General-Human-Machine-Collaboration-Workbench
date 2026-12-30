@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 470" width="1200" height="470">
+  <defs>
+    <linearGradient id="layerBg" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0d1528"/>
+      <stop offset="100%" stop-color="#0a1222"/>
+    </linearGradient>
+    <marker id="arrSky" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrEm" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrAmb" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="470" rx="18" fill="#050811"/>
+  <rect x="1" y="1" width="1198" height="468" rx="17" fill="none" stroke="#1e293b" stroke-width="2"/>
+
+  <!-- Header -->
+  <text x="30" y="36" fill="#f8fafc" font-family="Inter, 'Microsoft YaHei', sans-serif" font-size="17" font-weight="800">
+    Cairn CTF 四层作战架构与多题容器零争抢隔离拓扑
+  </text>
+  <text x="30" y="55" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="11">
+    Single-Screen Cockpit  →  Dual-Layer Brain &amp; Fair-Share Scheduler  →  Isolated Docker Sandbox Pool  →  Competition Deliverables
+  </text>
+
+  <!-- LAYER 1: Human-AI Command Plane -->
+  <g transform="translate(28, 72)">
+    <rect width="1144" height="82" rx="12" fill="url(#layerBg)" stroke="#38bdf8" stroke-opacity="0.45"/>
+    <rect x="12" y="12" width="136" height="58" rx="8" fill="#0ea5e9" fill-opacity="0.14" stroke="#38bdf8" stroke-opacity="0.35"/>
+    <text x="80" y="36" text-anchor="middle" fill="#7dd3fc" font-family="'Microsoft YaHei', sans-serif" font-size="12" font-weight="800">① 指挥交互层</text>
+    <text x="80" y="55" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="10">Web UI :8090</text>
+
+    <rect x="164" y="14" width="215" height="54" rx="8" fill="#0f172a" stroke="#334155"/>
+    <text x="271" y="36" text-anchor="middle" fill="#f8fafc" font-family="'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">一屏免滚暗黑总控台</text>
+    <text x="271" y="54" text-anchor="middle" fill="#94a3b8" font-family="'Microsoft YaHei', sans-serif" font-size="10">多赛事切换 · 6赛道状态矩阵</text>
+
+    <rect x="393" y="14" width="220" height="54" rx="8" fill="#064e3b" fill-opacity="0.35" stroke="#34d399" stroke-opacity="0.5"/>
+    <text x="503" y="36" text-anchor="middle" fill="#6ee7b7" font-family="'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">🚩 局部滚动 Flag 战报栏</text>
+    <text x="503" y="54" text-anchor="middle" fill="#a7f3d0" font-family="'Microsoft YaHei', sans-serif" font-size="10">一键复制 · 正确写WP · 驳回续解</text>
+
+    <rect x="627" y="14" width="210" height="54" rx="8" fill="#0f172a" stroke="#818cf8" stroke-opacity="0.5"/>
+    <text x="732" y="36" text-anchor="middle" fill="#c7d2fe" font-family="'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">Cytoscape 节点推理图谱</text>
+    <text x="732" y="54" text-anchor="middle" fill="#94a3b8" font-family="'Microsoft YaHei', sans-serif" font-size="10">事实血缘 · 回放 · 中途热切模型</text>
+
+    <rect x="851" y="14" width="278" height="54" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.45"/>
+    <text x="990" y="36" text-anchor="middle" fill="#bae6fd" font-family="'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">🌐 共享浏览器 + 💻 容器终端</text>
+    <text x="990" y="54" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="10">noVNC :6080 / CDP :9222 / xterm PTY</text>
+  </g>
+
+  <!-- Arrows Layer 1 -> Layer 2 -->
+  <line x1="300" y1="154" x2="300" y2="178" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrSky)"/>
+  <line x1="600" y1="154" x2="600" y2="178" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrAmb)"/>
+  <line x1="940" y1="154" x2="940" y2="178" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrSky)"/>
+
+  <!-- LAYER 2: Decision Brain & Fair-Share Scheduler -->
+  <g transform="translate(28, 182)">
+    <rect width="1144" height="92" rx="12" fill="url(#layerBg)" stroke="#fbbf24" stroke-opacity="0.45"/>
+    <rect x="12" y="14" width="136" height="64" rx="8" fill="#f59e0b" fill-opacity="0.14" stroke="#fbbf24" stroke-opacity="0.4"/>
+    <text x="80" y="40" text-anchor="middle" fill="#fde68a" font-family="'Microsoft YaHei', sans-serif" font-size="12" font-weight="800">② 调度与大脑层</text>
+    <text x="80" y="59" text-anchor="middle" fill="#fcd34d" font-family="JetBrains Mono, monospace" font-size="10">FastAPI + SQLite WAL</text>
+
+    <rect x="164" y="14" width="290" height="64" rx="8" fill="#451a03" fill-opacity="0.4" stroke="#f59e0b" stroke-opacity="0.5"/>
+    <text x="309" y="36" text-anchor="middle" fill="#fde68a" font-family="'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="800">🧠 决策层大脑 (Decision Brain)</text>
+    <text x="309" y="55" text-anchor="middle" fill="#fed7aa" font-family="'Microsoft YaHei', sans-serif" font-size="10.5">自动判赛道/难度调参 · 全局 Reason 规划 · AI 写 WP</text>
+    <text x="309" y="70" text-anchor="middle" fill="#fbbf24" font-family="JetBrains Mono, monospace" font-size="9.5">Claude / GPT / Gemini 强推理模型独立配置</text>
+
+    <rect x="470" y="14" width="338" height="64" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.5"/>
+    <text x="639" y="36" text-anchor="middle" fill="#7dd3fc" font-family="'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="800">⚡ 两阶段 Fair-Share 高并发调度器</text>
+    <text x="639" y="55" text-anchor="middle" fill="#cbd5e1" font-family="'Microsoft YaHei', sans-serif" font-size="10.5">64 线程池 · 并发滑块热重载 · 60s 健康缓存</text>
+    <text x="639" y="70" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="9.5">PiDriver 模型哈希目录隔离 · [NEED_HUMAN] 自动挂起</text>
+
+    <rect x="824" y="14" width="305" height="64" rx="8" fill="#0f172a" stroke="#34d399" stroke-opacity="0.45"/>
+    <text x="976" y="36" text-anchor="middle" fill="#6ee7b7" font-family="'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="800">🔒 三档合规锁 &amp; 抗抖动模型网关</text>
+    <text x="976" y="55" text-anchor="middle" fill="#cbd5e1" font-family="'Microsoft YaHei', sans-serif" font-size="10.5">默认纯手动 403 硬拦截 · 可选 CTFd/GZCTF/CDP</text>
+    <text x="976" y="70" text-anchor="middle" fill="#34d399" font-family="JetBrains Mono, monospace" font-size="9.5">代理/直连双路竞速拉取模型 · 内网靶机强制直连</text>
+  </g>
+
+  <!-- Arrows Layer 2 -> Layer 3 -->
+  <line x1="280" y1="274" x2="280" y2="298" stroke="#34d399" stroke-width="2" marker-end="url(#arrEm)"/>
+  <line x1="600" y1="274" x2="600" y2="298" stroke="#34d399" stroke-width="2" marker-end="url(#arrEm)"/>
+  <line x1="940" y1="274" x2="940" y2="298" stroke="#34d399" stroke-width="2" marker-end="url(#arrEm)"/>
+
+  <!-- LAYER 3: Isolated Per-Challenge Docker Sandboxes -->
+  <g transform="translate(28, 302)">
+    <rect width="1144" height="92" rx="12" fill="url(#layerBg)" stroke="#34d399" stroke-opacity="0.45"/>
+    <rect x="12" y="14" width="136" height="64" rx="8" fill="#10b981" fill-opacity="0.14" stroke="#34d399" stroke-opacity="0.4"/>
+    <text x="80" y="40" text-anchor="middle" fill="#6ee7b7" font-family="'Microsoft YaHei', sans-serif" font-size="12" font-weight="800">③ 隔离执行容器池</text>
+    <text x="80" y="59" text-anchor="middle" fill="#a7f3d0" font-family="JetBrains Mono, monospace" font-size="10">1 Challenge = 1 Box</text>
+
+    <!-- Box 1 -->
+    <rect x="164" y="13" width="298" height="66" rx="8" fill="#071222" stroke="#38bdf8" stroke-opacity="0.55"/>
+    <text x="178" y="33" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="800">🐳 cairn-dispatch-proj_001 (WEB)</text>
+    <text x="178" y="51" fill="#cbd5e1" font-family="'Microsoft YaHei', sans-serif" font-size="10.5">独立 Bash + 独立 agent-browser + sqlmap/ffuf</text>
+    <text x="178" y="67" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="9.5">/home/kali/workspace · /tmp/cairn-pi/*/sessions/*.jsonl</text>
+
+    <!-- Box 2 -->
+    <rect x="478" y="13" width="298" height="66" rx="8" fill="#071222" stroke="#fb7185" stroke-opacity="0.55"/>
+    <text x="492" y="33" fill="#fda4af" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="800">🐳 cairn-dispatch-proj_002 (PWN)</text>
+    <text x="492" y="51" fill="#cbd5e1" font-family="'Microsoft YaHei', sans-serif" font-size="10.5">独立 pwntools / gdb-pwndbg / ROPgadget / z3</text>
+    <text x="492" y="67" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="9.5">独立挂载附件 attachments/ · 零终端争抢</text>
+
+    <!-- Box N -->
+    <rect x="792" y="13" width="337" height="66" rx="8" fill="#071222" stroke="#a78bfa" stroke-opacity="0.55"/>
+    <text x="806" y="33" fill="#ddd6fe" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="800">🐳 cairn-dispatch-proj_00N (CRYPTO/REV/AI)</text>
+    <text x="806" y="51" fill="#cbd5e1" font-family="'Microsoft YaHei', sans-serif" font-size="10.5">独立 PyTorch CPU / ONNX / tshark / pycryptodome</text>
+    <text x="806" y="67" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="9.5">出 Flag 即刻停止容器零消耗 · 会话文件完整留存</text>
+  </g>
+
+  <!-- LAYER 4: Competition Deliverables Footer Strip -->
+  <g transform="translate(28, 408)">
+    <rect width="1144" height="44" rx="10" fill="#0f172a" stroke="#334155"/>
+    <text x="20" y="27" fill="#94a3b8" font-family="'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">④ 竞赛合规双交付：</text>
+    <rect x="166" y="9" width="235" height="26" rx="6" fill="#064e3b" fill-opacity="0.55" stroke="#34d399" stroke-opacity="0.45"/>
+    <text x="283" y="26" text-anchor="middle" fill="#6ee7b7" font-family="'Microsoft YaHei', sans-serif" font-size="11" font-weight="700">📝 按赛事模板自动生成 WriteUp (.md)</text>
+
+    <rect x="415" y="9" width="275" height="26" rx="6" fill="#0c4a6e" fill-opacity="0.55" stroke="#38bdf8" stroke-opacity="0.45"/>
+    <text x="552" y="26" text-anchor="middle" fill="#7dd3fc" font-family="'Microsoft YaHei', sans-serif" font-size="11" font-weight="700">📥 原始 AI 会话轨迹一键下载 (.jsonl)</text>
+
+    <rect x="704" y="9" width="225" height="26" rx="6" fill="#3b0764" fill-opacity="0.55" stroke="#c084fc" stroke-opacity="0.45"/>
+    <text x="816" y="26" text-anchor="middle" fill="#e9d5ff" font-family="'Microsoft YaHei', sans-serif" font-size="11" font-weight="700">📦 整场归档 (WP + JSONL + Exp)</text>
+
+    <rect x="943" y="9" width="185" height="26" rx="6" fill="#451a03" fill-opacity="0.55" stroke="#fbbf24" stroke-opacity="0.45"/>
+    <text x="1035" y="26" text-anchor="middle" fill="#fde68a" font-family="'Microsoft YaHei', sans-serif" font-size="11" font-weight="700">🎬 完整解题时间线可回放</text>
+  </g>
+</svg>

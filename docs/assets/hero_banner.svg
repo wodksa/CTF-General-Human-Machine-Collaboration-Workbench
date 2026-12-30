@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 280" width="1280" height="280">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#050811"/>
+      <stop offset="50%" stop-color="#0b1224"/>
+      <stop offset="100%" stop-color="#091529"/>
+    </linearGradient>
+    <radialGradient id="glowCyan" cx="18%" cy="30%" r="45%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowEmerald" cx="85%" cy="70%" r="42%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="brandGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <linearGradient id="titleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="65%" stop-color="#e0f2fe"/>
+      <stop offset="100%" stop-color="#6ee7b7"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#38bdf8" stroke-opacity="0.06" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <!-- Base Frame -->
+  <rect width="1280" height="280" rx="20" fill="url(#bg)"/>
+  <rect width="1280" height="280" rx="20" fill="url(#grid)"/>
+  <rect width="1280" height="280" rx="20" fill="url(#glowCyan)"/>
+  <rect width="1280" height="280" rx="20" fill="url(#glowEmerald)"/>
+  <rect x="1" y="1" width="1278" height="278" rx="19" fill="none" stroke="#1e293b" stroke-width="2"/>
+
+  <!-- Decorative Fact-Graph Constellation (Right Side) -->
+  <g opacity="0.92" transform="translate(865, 36)">
+    <!-- Edges -->
+    <path d="M 48 64 C 95 64, 105 38, 152 38" fill="none" stroke="#34d399" stroke-width="2.2" stroke-opacity="0.8"/>
+    <path d="M 48 64 C 95 64, 105 112, 152 112" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-opacity="0.75"/>
+    <path d="M 192 38 C 235 38, 245 78, 286 78" fill="none" stroke="#34d399" stroke-width="2.2" stroke-opacity="0.85"/>
+    <path d="M 192 112 C 235 112, 245 78, 286 78" fill="none" stroke="#a78bfa" stroke-width="2.2" stroke-dasharray="6 4" stroke-opacity="0.8"/>
+    <path d="M 192 112 C 235 112, 245 162, 286 162" fill="none" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5 4" stroke-opacity="0.75"/>
+    <path d="M 326 78 L 368 78" fill="none" stroke="#10b981" stroke-width="2.6"/>
+
+    <!-- Origin Node -->
+    <rect x="0" y="46" width="64" height="36" rx="10" fill="#0d9488" stroke="#2dd4bf" stroke-width="1.6"/>
+    <text x="32" y="69" text-anchor="middle" fill="#f8fafc" font-family="Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="700">ORIGIN</text>
+
+    <!-- Fact Nodes -->
+    <rect x="134" y="20" width="68" height="36" rx="10" fill="#312e81" stroke="#818cf8" stroke-width="1.6"/>
+    <text x="168" y="43" text-anchor="middle" fill="#e0e7ff" font-family="JetBrains Mono, Consolas, monospace" font-size="12" font-weight="700">f001</text>
+
+    <rect x="134" y="94" width="68" height="36" rx="10" fill="#1e3a5f" stroke="#38bdf8" stroke-width="1.6"/>
+    <text x="168" y="117" text-anchor="middle" fill="#e0f2fe" font-family="JetBrains Mono, Consolas, monospace" font-size="12" font-weight="700">f002</text>
+
+    <rect x="268" y="60" width="68" height="36" rx="10" fill="#064e3b" stroke="#34d399" stroke-width="1.8"/>
+    <text x="302" y="83" text-anchor="middle" fill="#d1fae5" font-family="JetBrains Mono, Consolas, monospace" font-size="12" font-weight="700">EXPLOIT</text>
+
+    <!-- Active Intent -->
+    <circle cx="302" cy="162" r="17" fill="#78350f" stroke="#fbbf24" stroke-width="2"/>
+    <text x="302" y="167" text-anchor="middle" fill="#fef3c7" font-family="Inter, sans-serif" font-size="14" font-weight="800">?</text>
+
+    <!-- Goal / Flag Node -->
+    <rect x="352" y="58" width="44" height="40" rx="10" fill="#9f1239" stroke="#fb7185" stroke-width="1.8"/>
+    <text x="374" y="83" text-anchor="middle" fill="#ffffff" font-family="Inter, sans-serif" font-size="13" font-weight="800">AK</text>
+
+    <!-- Mini Caption -->
+    <text x="195" y="212" text-anchor="middle" fill="#64748b" font-family="JetBrains Mono, Consolas, monospace" font-size="11">Fact-Graph Autonomous Reasoning Engine</text>
+  </g>
+
+  <!-- Left Brand & Title -->
+  <g transform="translate(46, 42)">
+    <rect x="0" y="0" width="52" height="52" rx="14" fill="url(#brandGrad)"/>
+    <text x="26" y="36" text-anchor="middle" fill="#ffffff" font-family="Inter, -apple-system, sans-serif" font-size="28" font-weight="900">C</text>
+
+    <rect x="68" y="2" width="156" height="24" rx="12" fill="#0ea5e9" fill-opacity="0.14" stroke="#38bdf8" stroke-opacity="0.4"/>
+    <text x="146" y="18" text-anchor="middle" fill="#7dd3fc" font-family="JetBrains Mono, Consolas, monospace" font-size="11" font-weight="700">OPEN SOURCE · v3.0</text>
+
+    <text x="68" y="54" fill="url(#titleGrad)" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Microsoft YaHei', sans-serif" font-size="36" font-weight="900" letter-spacing="-0.5">Cairn CTF Workbench</text>
+
+    <text x="0" y="92" fill="#cbd5e1" font-family="Inter, -apple-system, 'Microsoft YaHei', sans-serif" font-size="17" font-weight="500">
+      全赛道高并发 · 双层决策大脑 · 容器级隔离 · 一屏战术总控台
+    </text>
+    <text x="0" y="118" fill="#94a3b8" font-family="Inter, -apple-system, 'Microsoft YaHei', sans-serif" font-size="13">
+      Web / Pwn / Crypto / Reverse / Misc / AI 自动化攻坚 · 内置共享浏览器 &amp; 容器终端 · WriteUp + 原始 .jsonl 一键交付
+    </text>
+
+    <!-- 4 Telemetry KPI Pills -->
+    <g transform="translate(0, 146)">
+      <rect x="0" y="0" width="182" height="50" rx="12" fill="#0f172a" stroke="#1e293b"/>
+      <text x="14" y="20" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="14" font-weight="800">Fair-Share 64x</text>
+      <text x="14" y="38" fill="#94a3b8" font-family="'Microsoft YaHei', sans-serif" font-size="11">两阶段公平并发零排队</text>
+
+      <rect x="194" y="0" width="186" height="50" rx="12" fill="#0f172a" stroke="#1e293b"/>
+      <text x="208" y="20" fill="#34d399" font-family="JetBrains Mono, monospace" font-size="14" font-weight="800">1 Challenge = 1 Box</text>
+      <text x="208" y="38" fill="#94a3b8" font-family="'Microsoft YaHei', sans-serif" font-size="11">独立容器终端 &amp; 无头浏览器</text>
+
+      <rect x="392" y="0" width="188" height="50" rx="12" fill="#0f172a" stroke="#1e293b"/>
+      <text x="406" y="20" fill="#fbbf24" font-family="JetBrains Mono, monospace" font-size="14" font-weight="800">Dual-Layer AI</text>
+      <text x="406" y="38" fill="#94a3b8" font-family="'Microsoft YaHei', sans-serif" font-size="11">大脑自动判题调参 + 写 WP</text>
+
+      <rect x="592" y="0" width="176" height="50" rx="12" fill="#0f172a" stroke="#1e293b"/>
+      <text x="606" y="20" fill="#c084fc" font-family="JetBrains Mono, monospace" font-size="14" font-weight="800">103 Unit · 16 E2E</text>
+      <text x="606" y="38" fill="#94a3b8" font-family="'Microsoft YaHei', sans-serif" font-size="11">全自动回归 + 真实浏览器验证</text>
+    </g>
+  </g>
+</svg>

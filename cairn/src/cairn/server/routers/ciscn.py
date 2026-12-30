@@ -116,26 +116,33 @@ def _current_dispatcher_mode() -> str:
 
 def _get_dispatcher_status() -> dict[str, Any]:
     mode = _current_dispatcher_mode()
-    active_res = subprocess.run(
-        ["systemctl", "is-active", DISPATCHER_SERVICE],
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
-    status = (active_res.stdout or active_res.stderr or "unknown").strip()
-    running = status == "active"
-
-    pid = None
-    if running:
-        pid_res = subprocess.run(
-            ["systemctl", "show", "-p", "MainPID", "--value", DISPATCHER_SERVICE],
+    status = "unknown"
+    try:
+        active_res = subprocess.run(
+            ["systemctl", "is-active", DISPATCHER_SERVICE],
             capture_output=True,
             text=True,
             timeout=5,
         )
-        raw_pid = pid_res.stdout.strip()
-        if raw_pid.isdigit() and int(raw_pid) > 0:
-            pid = int(raw_pid)
+        status = (active_res.stdout or active_res.stderr or "unknown").strip()
+    except (OSError, subprocess.SubprocessError):
+        status = "inactive"
+    running = status == "active"
+
+    pid = None
+    if running:
+        try:
+            pid_res = subprocess.run(
+                ["systemctl", "show", "-p", "MainPID", "--value", DISPATCHER_SERVICE],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            raw_pid = pid_res.stdout.strip()
+            if raw_pid.isdigit() and int(raw_pid) > 0:
+                pid = int(raw_pid)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     health_summary = ""
     log_file = LOGS_DIR / "dispatcher.log"
