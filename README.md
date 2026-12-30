@@ -249,7 +249,7 @@ sequenceDiagram
 ### 步骤 1：克隆仓库并分层构建强化 Worker 镜像
 
 ```bash
-git clone https://github.com/wodksa/web-pwn-ctf-.git cairn-ctf
+git clone https://github.com/wodksa/CTF-General-Human-Machine-Collaboration-Workbench.git cairn-ctf
 cd cairn-ctf
 
 # 1) 拉取上游基础镜像
